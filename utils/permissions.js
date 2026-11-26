@@ -24,6 +24,10 @@ const resolvePermissions = (role, userId, docs) => {
             result[p.key] = !!(p.defaults && p.defaults[role]);
         }
     });
+    const addTreatment = 'pharmacy-bills:treatment-add';
+    if (role !== 'superadmin' && !userDoc?.modules.has(addTreatment) && !roleDoc?.modules.has(addTreatment)) {
+        result[addTreatment] = result['pharmacy-bills:create'];
+    }
     return result;
 };
 
@@ -36,6 +40,7 @@ const getUserPermissions = async (user) => {
 // 'rule-management' ya 'rule-management:create' jaisi key check karta hai.
 // Action key ke liye module bhi on hona chahiye.
 const checkPermission = (permissions, key) => {
+    if (key === 'pharmacy-bills:treatment-view') return !!permissions[key];
     const moduleKey = key.split(':')[0];
     if (!permissions[moduleKey]) return false;
     return !!permissions[key];

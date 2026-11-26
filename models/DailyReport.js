@@ -97,6 +97,14 @@ const dailyReportSchema = new mongoose.Schema({
         solvedErrors: { type: Number, default: 0 }
     },
 
+    operations: {
+        pcCamera: { type: String, trim: true, maxlength: 1000 },
+        stockCheck: { type: String, trim: true, maxlength: 1000 },
+        medicineAgency: { type: String, trim: true, maxlength: 1000 },
+        medicineOrder: { type: String, trim: true, maxlength: 1000 },
+        ptBill: { type: String, trim: true, maxlength: 1000 }
+    },
+
     // 8. Follow-up & Pending Work
     followupPending: {
         julyFollowups: { type: Number, default: 0 },

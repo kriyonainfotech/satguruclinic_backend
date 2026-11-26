@@ -1,23 +1,33 @@
 const DailyReport = require('../models/DailyReport');
 const User = require('../models/User');
-const { hasPermission } = require('../utils/permissions');
+const { hasPermission, getUserPermissions, checkPermission } = require('../utils/permissions');
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
+const reportFields = {
+    'attendanceTiming': 'section-attendanceTiming',
+    'targetSales': 'section-targetSales',
+    'callingLeads': 'section-callingLeads',
+    'patientDetails': 'section-patientDetails',
+    'taskManagement': 'section-taskManagement',
+    'compliance': 'section-compliance',
+    'followupPending': 'section-followupPending',
+    'operations.pcCamera': 'point-pcCamera',
+    'operations.stockCheck': 'point-stockCheck',
+    'operations.medicineAgency': 'point-medicineAgency',
+    'operations.medicineOrder': 'point-medicineOrder',
+    'operations.ptBill': 'point-ptBill',
+};
+const canAccessField = (permissions, action) => checkPermission(permissions, 'daily-reports:' + action);
+const reportProjection = permissions => Object.fromEntries(
+    Object.entries(reportFields)
+        .filter(([, action]) => !canAccessField(permissions, action))
+        .map(([path]) => [path, 0])
+);
 
 // Create or Update daily report for a user on a specific date
 exports.saveReport = async (req, res) => {
     try {
-        const {
-            userId: targetUserId,
-            date,
-            attendanceTiming,
-            targetSales,
-            callingLeads,
-            patientDetails,
-            taskManagement,
-            compliance,
-            followupPending
-        } = req.body;
+        const { userId: targetUserId, date } = req.body;
 
         if (!date) {
             return res.status(400).json({ message: 'Date is required' });
@@ -37,7 +47,8 @@ exports.saveReport = async (req, res) => {
         }
 
         const isOwnReport = userId.toString() === req.user.userId.toString();
-        if (!(await hasPermission(req.user, isOwnReport ? 'daily-reports:submit' : 'daily-reports:edit'))) return denied(res);
+        const permissions = await getUserPermissions(req.user);
+        if (!canAccessField(permissions, isOwnReport ? 'submit' : 'edit')) return denied(res);
 
         const employee = await User.findById(userId);
         if (!employee) {
@@ -49,21 +60,23 @@ exports.saveReport = async (req, res) => {
             employeeName: employee.name,
             category: employee.category || '',
             date,
-            adminId: employee.adminId || null,
-            attendanceTiming: attendanceTiming || {},
-            targetSales: targetSales || {},
-            callingLeads: callingLeads || {},
-            patientDetails: patientDetails || {},
-            taskManagement: taskManagement || {},
-            compliance: compliance || {},
-            followupPending: followupPending || {}
+            adminId: employee.adminId || null
         };
+        for (const [path, action] of Object.entries(reportFields)) {
+            if (!canAccessField(permissions, action)) continue;
+            const [section, field] = path.split('.');
+            const value = field ? req.body[section]?.[field] : req.body[section];
+            if (field && value !== undefined && (typeof value !== 'string' || value.length > 1000)) {
+                return res.status(400).json({ message: 'Operations entries must be text up to 1,000 characters' });
+            }
+            if (value !== undefined) payload[path] = value;
+        }
 
         const report = await DailyReport.findOneAndUpdate(
             { userId, date },
             { $set: payload },
-            { new: true, upsert: true, runValidators: true }
-        );
+            { new: true, upsert: true, runValidators: true, projection: reportProjection(permissions) }
+        ).lean();
 
         res.status(200).json({ message: 'Daily report saved successfully', report });
     } catch (error) {
@@ -76,6 +89,8 @@ exports.saveReport = async (req, res) => {
 exports.getUserReport = async (req, res) => {
     try {
         const { date, userId: paramUserId } = req.query;
+        const permissions = await getUserPermissions(req.user);
+        if (!checkPermission(permissions, 'daily-reports')) return denied(res);
         let userId = req.user.userId;
 
         if (req.user.role === 'superadmin' && paramUserId) {
@@ -91,10 +106,10 @@ exports.getUserReport = async (req, res) => {
         }
 
         if (userId.toString() !== req.user.userId.toString()
-            && !(await hasPermission(req.user, 'daily-reports:view-team'))
-            && !(await hasPermission(req.user, 'daily-reports:edit'))) return denied(res);
+            && !canAccessField(permissions, 'view-team')
+            && !canAccessField(permissions, 'edit')) return denied(res);
 
-        const report = await DailyReport.findOne({ userId, date });
+        const report = await DailyReport.findOne({ userId, date }, reportProjection(permissions)).lean();
         res.status(200).json(report || null);
     } catch (error) {
         res.status(500).json({ message: 'Error fetching report', error: error.message });
@@ -105,10 +120,12 @@ exports.getUserReport = async (req, res) => {
 exports.getAllReports = async (req, res) => {
     try {
         const { date, month, startDate, endDate, userId } = req.query;
+        const permissions = await getUserPermissions(req.user);
+        if (!checkPermission(permissions, 'daily-reports')) return denied(res);
         let query = {};
 
         // Role-based scoping (view-team off ho to sirf apni reports)
-        if (req.user.role === 'team' || !(await hasPermission(req.user, 'daily-reports:view-team'))) {
+        if (req.user.role === 'team' || !canAccessField(permissions, 'view-team')) {
             query.userId = req.user.userId;
         } else if (req.user.role === 'admin') {
             // Find team members assigned to this admin + self
@@ -137,7 +154,7 @@ exports.getAllReports = async (req, res) => {
             query.date = { $gte: startDate, $lte: endDate };
         }
 
-        const reports = await DailyReport.find(query).sort({ date: -1, employeeName: 1 });
+        const reports = await DailyReport.find(query, reportProjection(permissions)).sort({ date: -1, employeeName: 1 }).lean();
         res.status(200).json(reports);
     } catch (error) {
         res.status(500).json({ message: 'Error fetching daily reports', error: error.message });

@@ -103,6 +103,7 @@ app.use('/api/daily-reports', require('./routes/dailyReportRoutes'));
 app.use('/api/permissions', require('./routes/permissionRoutes'));
 app.use('/api/complaints', require('./routes/complaintRoutes'));
 app.use('/api/pharmacy-bills', require('./routes/pharmacyBillRoutes'));
+app.use('/api/treatments', require('./routes/treatmentRoutes'));
 app.use('/api/opening-balance', require('./routes/openingBalanceRoutes'));
 
 app.get('/', (req, res) => {

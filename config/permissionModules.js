@@ -152,7 +152,19 @@ const PERMISSION_MODULES = [
             { key: 'delete', label: 'Delete Report', defaults: { admin: true, team: true } },
             { key: 'view', label: 'View Report Details', defaults: { admin: true, team: true } },
             { key: 'view-team', label: 'View Team Reports', defaults: { admin: true, team: true } },
-            { key: 'filters', label: 'Role / User Filters', defaults: { admin: true, team: true } }
+            { key: 'filters', label: 'Role / User Filters', defaults: { admin: true, team: true } },
+            { key: 'section-attendanceTiming', label: 'Attendance & Timing', defaults: { admin: true, team: true } },
+            { key: 'section-targetSales', label: 'Target & Sales', defaults: { admin: true, team: true } },
+            { key: 'section-callingLeads', label: 'Calling & Leads', defaults: { admin: true, team: true } },
+            { key: 'section-patientDetails', label: 'Patient Details', defaults: { admin: true, team: true } },
+            { key: 'section-taskManagement', label: 'Task Management', defaults: { admin: true, team: true } },
+            { key: 'section-compliance', label: 'Clinic & Staff Compliance', defaults: { admin: true, team: true } },
+            { key: 'section-followupPending', label: 'Follow-up & Pending Work', defaults: { admin: true, team: true } },
+            { key: 'point-pcCamera', label: 'PC / Camera', defaults: { admin: true, team: true } },
+            { key: 'point-stockCheck', label: 'Stock Check', defaults: { admin: true, team: true } },
+            { key: 'point-medicineAgency', label: 'Medicine Agency', defaults: { admin: true, team: true } },
+            { key: 'point-medicineOrder', label: 'Medicine Order', defaults: { admin: true, team: true } },
+            { key: 'point-ptBill', label: 'PT Bill', defaults: { admin: true, team: true } }
         ]
     },
     {
@@ -220,7 +232,9 @@ const PERMISSION_MODULES = [
             { key: 'medicine-add', label: 'Add Medicine', defaults: { admin: true, team: true } },
             { key: 'medicine-edit', label: 'Edit Medicine', defaults: { admin: true, team: true } },
             { key: 'medicine-delete', label: 'Delete Medicine', defaults: { admin: true, team: true } },
-            { key: 'medicine-price', label: 'View Medicine Price', defaults: { admin: true, team: false } }
+            { key: 'medicine-price', label: 'View Medicine Price', defaults: { admin: true, team: false } },
+            { key: 'treatment-view', label: 'View Treatment', defaults: { admin: true, team: true } },
+            { key: 'treatment-add', label: 'Add Treatment', defaults: { admin: true, team: true } }
         ]
     },
     {
