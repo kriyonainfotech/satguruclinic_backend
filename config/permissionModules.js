@@ -162,7 +162,7 @@ const PERMISSION_MODULES = [
             { key: 'section-followupPending', label: 'Follow-up & Pending Work', defaults: { admin: true, team: true } },
             { key: 'point-pcCamera', label: 'PC / Camera', defaults: { admin: true, team: true } },
             { key: 'point-stockCheck', label: 'Stock Check', defaults: { admin: true, team: true } },
-            { key: 'point-medicineAgency', label: 'Medicine Agency', defaults: { admin: true, team: true } },
+            { key: 'point-medicineAgency', label: 'Medicine Arrange', defaults: { admin: true, team: true } },
             { key: 'point-medicineOrder', label: 'Medicine Order', defaults: { admin: true, team: true } },
             { key: 'point-ptBill', label: 'PT Bill', defaults: { admin: true, team: true } }
         ]
