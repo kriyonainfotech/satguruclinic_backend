@@ -15,6 +15,7 @@ const attendanceSchema = new mongoose.Schema({
         clockIn: { type: Date },
         clockOut: { type: Date },
         leaveReason: { type: String, trim: true, maxlength: 500 },
+        temporaryLeave: { type: Boolean },
         photo: { type: String } // Live photo captured at clock in
     }],
     photo: {

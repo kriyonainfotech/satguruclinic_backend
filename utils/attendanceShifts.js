@@ -20,7 +20,22 @@ const calculateScheduledMinutes = (timings) => {
 };
 
 const TIME_FORMATS = ['HH:mm', 'hh:mm A', 'h:mm A', 'hh:mm a', 'h:mm a'];
-const momentOn = (date, time) => moment(`${date} ${time}`, TIME_FORMATS.map(f => `YYYY-MM-DD ${f}`));
+const clinicNow = () => moment().utcOffset(330);
+const momentOn = (date, time) => moment.parseZone(`${date} ${time} +05:30`, TIME_FORMATS.map(f => `YYYY-MM-DD ${f} Z`));
+
+const getWorkedMinutes = (attendance, scheduledMinutes, now = clinicNow()) => {
+    const sessions = attendance.shifts?.filter(shift => shift.clockIn) || [];
+    if (!sessions.length && attendance.clockIn) sessions.push(attendance);
+
+    let completedMinutes = 0;
+    let openMinutes = 0;
+    for (const session of sessions) {
+        const minutes = Math.max(0, moment(session.clockOut || now).diff(moment(session.clockIn), 'minutes'));
+        if (session.clockOut) completedMinutes += minutes;
+        else openMinutes += minutes;
+    }
+    return completedMinutes + Math.min(openMinutes, Math.max(0, scheduledMinutes - completedMinutes));
+};
 
 // Shifts ke worked minutes se status (>= 75% present, >= 30% half-day, warna short-time)
 const applyStatusFromShifts = (attendance, timings) => {
@@ -38,8 +53,8 @@ const applyStatusFromShifts = (attendance, timings) => {
 // Shift tab band hoti hai jab agli shift me clock in ho jaye, agli shift ka start time aa jaye, ya din nikal jaye.
 // (Last shift aaj ke din khuli rehti hai — late tak kaam ho sakta hai)
 const autoCloseForgottenShifts = (attendance, timings) => {
-    if (!attendance || !Array.isArray(attendance.shifts) || !timings || timings.length < 2) return false;
-    const now = moment();
+    if (!attendance || !Array.isArray(attendance.shifts) || !timings?.length) return false;
+    const now = clinicNow();
     const isPastDay = attendance.date < now.format('YYYY-MM-DD');
     let changed = false;
 
@@ -74,4 +89,4 @@ const autoCloseForgottenShifts = (attendance, timings) => {
     return changed;
 };
 
-module.exports = { calculateScheduledMinutes, autoCloseForgottenShifts };
+module.exports = { calculateScheduledMinutes, autoCloseForgottenShifts, momentOn, clinicNow, getWorkedMinutes };

@@ -8,7 +8,7 @@ const Lead = require('../models/Lead');
 const moment = require('moment');
 const { calculatePerformance } = require('../utils/performanceHelper');
 const { hasPermission } = require('../utils/permissions');
-const { autoCloseForgottenShifts } = require('../utils/attendanceShifts');
+const { autoCloseForgottenShifts, calculateScheduledMinutes, clinicNow, getWorkedMinutes, momentOn } = require('../utils/attendanceShifts');
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
 
@@ -71,37 +71,21 @@ const buildLeadsSummary = (leadDocs) => {
     return { leads, totalLeads: leads.length, bonusAdded, bonusPending };
 };
 
-// Shift timings "HH:mm" ya "hh:mm AM/PM" dono format me ho sakti hain
-const TIME_FORMATS = ['HH:mm', 'hh:mm A', 'h:mm A', 'hh:mm a', 'h:mm a'];
-
-// Helper to calculate minutes between "HH:mm" strings
-const calculateShiftMinutes = (timings, shiftIndex) => {
-    if (!timings || timings.length <= shiftIndex) return null;
-    const t = timings[shiftIndex];
-    if (t.startTime && t.endTime) {
-        const start = moment(t.startTime, TIME_FORMATS);
-        let end = moment(t.endTime, TIME_FORMATS);
-        if (end.isBefore(start)) end.add(1, 'days');
-        return end.diff(start, 'minutes');
+const summarizeWorkday = (attendance, scheduledMinutes, now) => {
+    const hasClockIn = attendance.clockIn || attendance.shifts?.some(shift => shift.clockIn);
+    if (!hasClockIn) {
+        const hours = scheduledMinutes / 60;
+        if (attendance.status === 'present') return { hours, status: 'present' };
+        if (attendance.status === 'half-day') return { hours: hours / 2, status: 'half-day' };
+        return { hours: 0 };
     }
-    return null;
-};
 
-const calculateScheduledMinutes = (timings) => {
-    let totalMinutes = 0;
-    if (!timings || timings.length === 0) return 480; // default 8 hours
-
-    timings.forEach(t => {
-        if (t.startTime && t.endTime) {
-            const start = moment(t.startTime, TIME_FORMATS);
-            let end = moment(t.endTime, TIME_FORMATS);
-            if (end.isBefore(start)) {
-                end.add(1, 'days'); // shift crosses midnight
-            }
-            totalMinutes += end.diff(start, 'minutes');
-        }
-    });
-    return totalMinutes > 0 ? totalMinutes : 480;
+    const minutes = getWorkedMinutes(attendance, scheduledMinutes, now);
+    const hours = Math.floor(minutes / 15) * 0.25;
+    if (attendance.isManualOverride) return { hours, status: attendance.status };
+    if (minutes >= scheduledMinutes * 0.75) return { hours, status: 'present' };
+    if (minutes >= scheduledMinutes * 0.3) return { hours, status: 'half-day' };
+    return { hours, status: 'short-time' };
 };
 
 exports.getPayroll = async (req, res) => {
@@ -111,12 +95,12 @@ exports.getPayroll = async (req, res) => {
             return res.status(400).json({ message: 'Month and year are required' });
         }
 
-        const startDate = moment(`${year}-${month}-01`);
+        const startDate = momentOn(`${year}-${month}-01`, '00:00');
         const endDate = startDate.clone().endOf('month');
         const daysInMonth = startDate.daysInMonth();
         
         let daysElapsed = daysInMonth;
-        const today = moment();
+        const today = clinicNow();
         if (today.isSame(startDate, 'month')) {
             daysElapsed = today.date();
         } else if (today.isBefore(startDate)) {
@@ -150,7 +134,7 @@ exports.getPayroll = async (req, res) => {
             }
         });
 
-        // Multi-shift me jinka clock out reh gaya, unki shift end time par band karo (salary sahi bane)
+        // Close past or superseded shifts at the scheduled end time (salary sahi bane)
         const timingsByUser = {};
         users.forEach(u => { timingsByUser[u._id.toString()] = u.timings; });
         await Promise.all(attendanceRecords.map(a =>
@@ -186,77 +170,19 @@ exports.getPayroll = async (req, res) => {
             let leave = 0;
 
             let totalHoursWorked = 0;
-            const standardDailyHours = calculateScheduledMinutes(user.timings) / 60;
+            const scheduledMinutes = calculateScheduledMinutes(user.timings);
+            const standardDailyHours = scheduledMinutes / 60;
 
             userAttendance.forEach(a => {
-                let currentDayHours = 0;
-                let usedFallback = false;
-
-                // Calculate exact hours
-                              if (a.shifts && a.shifts.length > 0) {
-                  let totalDailyMinutes = 0;
-                  a.shifts.forEach(shift => {
-                      if (shift.clockIn) {
-                          const inTime = moment(shift.clockIn);
-                          const outTime = shift.clockOut ? moment(shift.clockOut) : moment();
-                          const shiftMinutes = outTime.diff(inTime, 'minutes');
-                          let shiftHours = Math.floor(shiftMinutes / 15) * 0.25;
-                                                    if (!shift.clockOut) {
-                              const shiftScheduledMins = calculateShiftMinutes(user.timings, shift.shiftIndex || 0);
-                              const shiftStandardHours = shiftScheduledMins ? shiftScheduledMins / 60 : (standardDailyHours / a.shifts.length);
-                              if (shiftHours > shiftStandardHours) {
-                                  shiftHours = shiftStandardHours;
-                              }
-                          }
-                          totalDailyMinutes += shiftMinutes;
-                      }
-                  });
-                  let hours = Math.floor(totalDailyMinutes / 15) * 0.25;
-                  const anyMissed = a.shifts.some(s => s.clockIn && !s.clockOut);
-                  if (anyMissed && hours > standardDailyHours) {
-                      hours = standardDailyHours;
-                  }
-                  if (hours > 0) {
-                      currentDayHours = hours;
-                      totalHoursWorked += hours;
-                  }
-              } else if (a.clockIn) {
-                  const inTime = moment(a.clockIn);
-                  const outTime = a.clockOut ? moment(a.clockOut) : moment();
-                  const totalMinutes = outTime.diff(inTime, 'minutes');
-                  let hours = Math.floor(totalMinutes / 15) * 0.25;
-                  if (!a.clockOut && hours > standardDailyHours) { hours = standardDailyHours; }
-                  if (hours > 0) {
-                      currentDayHours = hours;
-                      totalHoursWorked += hours;
-                  }
-                } else if (a.status === 'present') {
-                    currentDayHours = standardDailyHours;
-                    totalHoursWorked += standardDailyHours; // fallback for full day
-                    usedFallback = true;
-                } else if (a.status === 'half-day') {
-                    currentDayHours = standardDailyHours / 2;
-                    totalHoursWorked += standardDailyHours / 2; // fallback for half day
-                    usedFallback = true;
-                }
-
-                // Dynamically update stats based on exact hours if clockOut is done
-                if (!usedFallback && currentDayHours > 0) {
-                    if (currentDayHours >= standardDailyHours * 0.75) {
-                        present++;
-                    } else if (currentDayHours >= standardDailyHours * 0.3) {
-                        halfDay++;
-                    }
-                    // if less than 30%, it is considered leave for stats purposes, but hours still paid
-                } else {
-                    if (a.status === 'present') present++;
-                    else if (a.status === 'half-day') halfDay++;
-                }
+                const day = summarizeWorkday(a, scheduledMinutes, today);
+                totalHoursWorked += day.hours;
+                if (day.status === 'present') present++;
+                else if (day.status === 'half-day') halfDay++;
             });
             
             let officialHolidaysPassed = 0;
             officialHolidays.forEach(h => {
-                if (moment(h.date).isSameOrBefore(today, 'day')) {
+                if (h.date <= today.format('YYYY-MM-DD')) {
                     officialHolidaysPassed += 1; // Din ginne me holiday poora 1 din (salary ghanton se banti hai)
                 }
             });
@@ -273,7 +199,7 @@ exports.getPayroll = async (req, res) => {
             officialHolidays.forEach(h => {
                 const hasAttendanceForHoliday = userAttendance.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
                 if (h.isPaid && !hasAttendanceForHoliday) {
-                    if (moment(h.date).isSameOrBefore(today, 'day')) {
+                    if (h.date <= today.format('YYYY-MM-DD')) {
                         holidayHours += (h.isHalfDay ? standardDailyHours / 2 : standardDailyHours);
                         paidHolidayDays += 1;
                     }
@@ -397,7 +323,7 @@ exports.disburseSalary = async (req, res) => {
 exports.getMyWallet = async (req, res) => {
     try {
         const userId = req.user.userId;
-        const today = moment();
+        const today = clinicNow();
         const startDate = today.clone().startOf('month');
         const endDate = today.clone().endOf('month');
         const daysInMonth = today.daysInMonth();
@@ -421,7 +347,7 @@ exports.getMyWallet = async (req, res) => {
             }
         });
 
-        // Multi-shift me jinka clock out reh gaya, unki shift end time par band karo
+        // Close past or superseded shifts at the scheduled end time
         await Promise.all(attendanceRecords.map(a =>
             autoCloseForgottenShifts(a, user.timings) ? a.save() : null
         ));
@@ -431,74 +357,19 @@ exports.getMyWallet = async (req, res) => {
         let leave = 0;
 
         let totalHoursWorked = 0;
-        const standardDailyHours = calculateScheduledMinutes(user.timings) / 60;
+        const scheduledMinutes = calculateScheduledMinutes(user.timings);
+        const standardDailyHours = scheduledMinutes / 60;
 
         attendanceRecords.forEach(a => {
-            let currentDayHours = 0;
-            let usedFallback = false;
-            
-                          if (a.shifts && a.shifts.length > 0) {
-                  let totalDailyMinutes = 0;
-                  a.shifts.forEach(shift => {
-                      if (shift.clockIn) {
-                          const inTime = moment(shift.clockIn);
-                          const outTime = shift.clockOut ? moment(shift.clockOut) : moment();
-                          const shiftMinutes = outTime.diff(inTime, 'minutes');
-                          let shiftHours = Math.floor(shiftMinutes / 15) * 0.25;
-                                                    if (!shift.clockOut) {
-                              const shiftScheduledMins = calculateShiftMinutes(user.timings, shift.shiftIndex || 0);
-                              const shiftStandardHours = shiftScheduledMins ? shiftScheduledMins / 60 : (standardDailyHours / a.shifts.length);
-                              if (shiftHours > shiftStandardHours) {
-                                  shiftHours = shiftStandardHours;
-                              }
-                          }
-                          totalDailyMinutes += shiftMinutes;
-                      }
-                  });
-                  let hours = Math.floor(totalDailyMinutes / 15) * 0.25;
-                  const anyMissed = a.shifts.some(s => s.clockIn && !s.clockOut);
-                  if (anyMissed && hours > standardDailyHours) {
-                      hours = standardDailyHours;
-                  }
-                  if (hours > 0) {
-                      currentDayHours = hours;
-                      totalHoursWorked += hours;
-                  }
-              } else if (a.clockIn) {
-                  const inTime = moment(a.clockIn);
-                  const outTime = a.clockOut ? moment(a.clockOut) : moment();
-                  const totalMinutes = outTime.diff(inTime, 'minutes');
-                  let hours = Math.floor(totalMinutes / 15) * 0.25;
-                  if (!a.clockOut && hours > standardDailyHours) { hours = standardDailyHours; }
-                  if (hours > 0) {
-                      currentDayHours = hours;
-                      totalHoursWorked += hours;
-                  }
-            } else if (a.status === 'present') {
-                currentDayHours = standardDailyHours;
-                totalHoursWorked += standardDailyHours;
-                usedFallback = true;
-            } else if (a.status === 'half-day') {
-                currentDayHours = standardDailyHours / 2;
-                totalHoursWorked += standardDailyHours / 2;
-                usedFallback = true;
-            }
-
-            if (!usedFallback && currentDayHours > 0) {
-                if (currentDayHours >= standardDailyHours * 0.75) {
-                    present++;
-                } else if (currentDayHours >= standardDailyHours * 0.3) {
-                    halfDay++;
-                }
-            } else {
-                if (a.status === 'present') present++;
-                else if (a.status === 'half-day') halfDay++;
-            }
+            const day = summarizeWorkday(a, scheduledMinutes, today);
+            totalHoursWorked += day.hours;
+            if (day.status === 'present') present++;
+            else if (day.status === 'half-day') halfDay++;
         });
 
         let officialHolidaysPassed = 0;
         officialHolidays.forEach(h => {
-            if (moment(h.date).isSameOrBefore(today, 'day')) {
+            if (h.date <= today.format('YYYY-MM-DD')) {
                 officialHolidaysPassed += 1; // Din ginne me holiday poora 1 din (salary ghanton se banti hai)
             }
         });
@@ -514,7 +385,7 @@ exports.getMyWallet = async (req, res) => {
         officialHolidays.forEach(h => {
             const hasAttendanceForHoliday = attendanceRecords.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
             if (h.isPaid && !hasAttendanceForHoliday) {
-                if (moment(h.date).isSameOrBefore(today, 'day')) {
+                if (h.date <= today.format('YYYY-MM-DD')) {
                     holidayHours += (h.isHalfDay ? standardDailyHours / 2 : standardDailyHours);
                     extraPaidDaysFromHolidays += 1;
                 }

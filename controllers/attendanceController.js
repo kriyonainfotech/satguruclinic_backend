@@ -1,10 +1,32 @@
 const Attendance = require('../models/Attendance');
+const Leave = require('../models/Leave');
 const User = require('../models/User');
 const CompanyHoliday = require('../models/CompanyHoliday');
 const moment = require('moment');
 const { getUserPermissions, checkPermission } = require('../utils/permissions');
 const { runPhotoCleanup } = require('../utils/photoCleanup');
-const { calculateScheduledMinutes, autoCloseForgottenShifts } = require('../utils/attendanceShifts');
+const { calculateScheduledMinutes, autoCloseForgottenShifts, momentOn, clinicNow } = require('../utils/attendanceShifts');
+
+const requiresEarlyClockOutReason = async (userId, user, now) => {
+    const date = now.format('YYYY-MM-DD');
+    const timing = user?.timings?.[0];
+    const start = momentOn(date, timing?.startTime || '09:00');
+    const end = momentOn(date, timing?.endTime || '18:00');
+    if (end.isBefore(start)) end.add(1, 'day');
+    if (!now.isBefore(end)) return false;
+
+    const leaves = await Leave.find({
+        user: userId,
+        status: { $in: ['Pending', 'Approved'] },
+        startDate: { $lte: date },
+        endDate: { $gte: date }
+    }).select('dayTimes fromTime toTime').lean();
+    return !leaves.some(leave => {
+        const time = leave.dayTimes?.length ? leave.dayTimes.find(day => day.date === date) : leave;
+        if (!time?.fromTime || !time.toTime) return true;
+        return now.isBetween(momentOn(date, time.fromTime), momentOn(date, time.toTime), 'minute', '[]');
+    });
+};
 
 // Selfie photo hata do (jinko 'attendance:photos' permission nahi hai)
 const stripPhotos = (records) => records.map(r => {
@@ -30,7 +52,7 @@ const getTeamScopeQuery = (reqUser, permissions) => {
 
 exports.getTodayStatus = async (req, res) => {
     try {
-        const today = moment().format('YYYY-MM-DD');
+        const today = clinicNow().format('YYYY-MM-DD');
         const [attendance, user] = await Promise.all([
             Attendance.findOne({ userId: req.user.userId, date: today }),
             User.findById(req.user.userId).select('timingType timings')
@@ -39,7 +61,9 @@ exports.getTodayStatus = async (req, res) => {
         res.json({
             ...(attendance ? (attendance._doc || attendance) : { status: 'none' }),
             timingType: user?.timingType || 'normal',
-            timings: user?.timings || []
+            timings: user?.timings || [],
+            clockOutReasonRequired: req.user.role === 'team' && (user?.timingType || 'normal') === 'normal' &&
+                await requiresEarlyClockOutReason(req.user.userId, user, clinicNow())
         });
     } catch (error) {
         res.status(500).json({ message: 'Error fetching today status', error: error.message });
@@ -49,9 +73,9 @@ exports.getTodayStatus = async (req, res) => {
 exports.clockIn = async (req, res) => {
     try {
         await runPhotoCleanup();
-        const today = moment().format('YYYY-MM-DD');
+        const today = clinicNow().format('YYYY-MM-DD');
         const shiftIndex = parseInt(req.body.shiftIndex !== undefined ? req.body.shiftIndex : 0, 10);
-        const { photo, isMobile, leaveReason } = req.body;
+        const { photo, isMobile } = req.body;
         const clockInUser = await User.findById(req.user.userId).select('timingType timings');
         
         // Team member requires live photo verification when clocking in via mobile device
@@ -79,21 +103,13 @@ exports.clockIn = async (req, res) => {
         const isReturning = req.user.role === 'team' && shiftIndex === 0 &&
             (clockInUser?.timingType || 'normal') === 'normal' &&
             existingShift?.clockIn && existingShift.clockOut;
-        if (isReturning && !existingShift.leaveReason) {
-            if (typeof leaveReason !== 'string' || !leaveReason.trim() || leaveReason.trim().length > 500) {
-                return res.status(400).json({ message: 'Enter a reason of 1 to 500 characters to clock in again.' });
-            }
-            if (existingShift === attendance) {
-                attendance.shifts.push({
-                    shiftIndex,
-                    clockIn: attendance.clockIn,
-                    clockOut: attendance.clockOut,
-                    photo: attendance.photo,
-                    leaveReason: leaveReason.trim()
-                });
-            } else {
-                existingShift.leaveReason = leaveReason.trim();
-            }
+        if (isReturning && existingShift === attendance) {
+            attendance.shifts.push({
+                shiftIndex,
+                clockIn: attendance.clockIn,
+                clockOut: attendance.clockOut,
+                photo: attendance.photo
+            });
         }
         if (existingShift?.clockIn && !isReturning) {
             return res.status(400).json({ message: `Already clocked in for Shift ${shiftIndex + 1} today` });
@@ -135,15 +151,14 @@ exports.clockIn = async (req, res) => {
 
 exports.clockOut = async (req, res) => {
     try {
-        const today = moment().format('YYYY-MM-DD');
+        const now = clinicNow();
+        const today = now.format('YYYY-MM-DD');
         const shiftIndex = parseInt(req.body.shiftIndex !== undefined ? req.body.shiftIndex : 0, 10);
-        const { leaveReason, clockIn } = req.body;
+        const { leaveReason, clockIn, temporaryLeave } = req.body;
         const user = await User.findById(req.user.userId).select('timingType timings');
-        if (leaveReason !== undefined && (
-            req.user.role !== 'team' || shiftIndex !== 0 || (user?.timingType || 'normal') !== 'normal' ||
-            typeof leaveReason !== 'string' || !leaveReason.trim() || leaveReason.trim().length > 500
-        )) {
-            return res.status(400).json({ message: 'Temporary leave requires a reason of 1 to 500 characters and is available for full-day team members.' });
+        const isFullDayMember = req.user.role === 'team' && shiftIndex === 0 && (user?.timingType || 'normal') === 'normal';
+        if (!isFullDayMember && (leaveReason !== undefined || temporaryLeave === true)) {
+            return res.status(400).json({ message: 'Clock-out reasons are available for full-day team members.' });
         }
 
         let attendance = await Attendance.findOne({ userId: req.user.userId, date: today });
@@ -171,8 +186,16 @@ exports.clockOut = async (req, res) => {
         if (clockIn !== undefined && new Date(clockIn).getTime() !== shift.clockIn.getTime()) {
             return res.status(409).json({ message: 'Attendance changed. Refresh and check your current status.' });
         }
-        shift.clockOut = new Date();
-        if (leaveReason !== undefined) shift.leaveReason = leaveReason.trim();
+        const reason = typeof leaveReason === 'string' ? leaveReason.trim() : '';
+        if (isFullDayMember && (!reason || reason.length > 500) &&
+            await requiresEarlyClockOutReason(req.user.userId, user, now)) {
+            return res.status(400).json({ message: 'Enter a clock-out reason of 1 to 500 characters.', clockOutReasonRequired: true });
+        }
+        shift.clockOut = now.toDate();
+        if (isFullDayMember) {
+            if (reason && reason.length <= 500) shift.leaveReason = reason;
+            shift.temporaryLeave = temporaryLeave === true;
+        }
         attendance.clockOut = shift.clockOut;
 
         // Calculate hours across all completed shifts if not manually overridden
@@ -286,7 +309,7 @@ exports.getAttendanceList = async (req, res) => {
 
             const enriched = [];
             dates.forEach(d => {
-                const isPastOrToday = moment(d).isSameOrBefore(moment(), 'day');
+                const isPastOrToday = d <= clinicNow().format('YYYY-MM-DD');
                 users.forEach(user => {
                     const key = `${user._id.toString()}_${d}`;
                     let rec = recordsMap[key];
@@ -314,8 +337,8 @@ exports.getAttendanceList = async (req, res) => {
 
         // For a single date view, fill in 'leave' for users who didn't clock in
         if (date) {
-            const today = moment().format('YYYY-MM-DD');
-            const isPastOrToday = moment(date).isSameOrBefore(moment(), 'day');
+            const today = clinicNow().format('YYYY-MM-DD');
+            const isPastOrToday = date <= today;
             
             const recordsMap = {};
             attendanceRecords.forEach(a => recordsMap[a.userId.toString()] = a);
@@ -393,8 +416,7 @@ exports.updateAttendanceStatus = async (req, res) => {
         if (clockIn !== undefined) {
             if (clockIn) {
                 if (typeof clockIn === 'string' && clockIn.includes(':') && !clockIn.includes('T')) {
-                    const timeFormats = ['HH:mm', 'hh:mm A', 'h:mm A', 'hh:mm a', 'h:mm a'];
-                    attendance.clockIn = moment(`${date} ${clockIn}`, timeFormats.map(f => `YYYY-MM-DD ${f}`)).toDate();
+                    attendance.clockIn = momentOn(date, clockIn).toDate();
                 } else {
                     attendance.clockIn = new Date(clockIn);
                 }
@@ -407,8 +429,7 @@ exports.updateAttendanceStatus = async (req, res) => {
         if (clockOut !== undefined) {
             if (clockOut) {
                 if (typeof clockOut === 'string' && clockOut.includes(':') && !clockOut.includes('T')) {
-                    const timeFormats = ['HH:mm', 'hh:mm A', 'h:mm A', 'hh:mm a', 'h:mm a'];
-                    attendance.clockOut = moment(`${date} ${clockOut}`, timeFormats.map(f => `YYYY-MM-DD ${f}`)).toDate();
+                    attendance.clockOut = momentOn(date, clockOut).toDate();
                 } else {
                     attendance.clockOut = new Date(clockOut);
                 }

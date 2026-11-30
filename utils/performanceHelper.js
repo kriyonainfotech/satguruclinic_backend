@@ -1,6 +1,7 @@
 
 const moment = require('moment');
 const Task = require('../models/Task');
+const { momentOn } = require('./attendanceShifts');
 
 /**
  * Calculates the performance score for a user given their attendances and tasks.
@@ -30,7 +31,7 @@ const calculatePerformance = (user, attendances, tasks) => {
         const checkLate = (clockInDate, expectedTimeStr) => {
             if (!clockInDate || !expectedTimeStr) return false;
             // Create moment object for expected time on the attendance date
-            const expectedMoment = moment(`${att.date} ${expectedTimeStr}`, 'YYYY-MM-DD HH:mm');
+            const expectedMoment = momentOn(att.date, expectedTimeStr);
             // Grace period of 5 minutes
             expectedMoment.add(5, 'minutes');
             
@@ -39,9 +40,11 @@ const calculatePerformance = (user, attendances, tasks) => {
         };
 
         if (att.shifts && att.shifts.length > 0) {
-            // New multi-shift logic
+            const startedShifts = new Set();
             for (const shift of att.shifts) {
                 const sIdx = shift.shiftIndex || 0;
+                if (!shift.clockIn || startedShifts.has(sIdx)) continue;
+                startedShifts.add(sIdx);
                 const expectedStart = userTimings[sIdx] ? userTimings[sIdx].startTime : null;
                 if (checkLate(shift.clockIn, expectedStart)) {
                     isLate = true;
