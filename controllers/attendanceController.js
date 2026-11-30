@@ -52,6 +52,7 @@ exports.clockIn = async (req, res) => {
         const today = moment().format('YYYY-MM-DD');
         const shiftIndex = parseInt(req.body.shiftIndex !== undefined ? req.body.shiftIndex : 0, 10);
         const { photo, isMobile } = req.body;
+        const clockInUser = await User.findById(req.user.userId).select('timingType timings');
         
         // Team member requires live photo verification when clocking in via mobile device
         if (req.user.role === 'team' && isMobile && !photo) {
@@ -73,38 +74,45 @@ exports.clockIn = async (req, res) => {
 
         if (!attendance.shifts) attendance.shifts = [];
 
-        // Check if shift is already clocked in
-        let existingShift = attendance.shifts.find(s => s.shiftIndex === shiftIndex);
-        if (existingShift && existingShift.clockIn) {
+        const existingShift = attendance.shifts.findLast(s => s.shiftIndex === shiftIndex) ||
+            (shiftIndex === 0 && attendance.shifts.length === 0 && attendance.clockIn ? attendance : null);
+        const isReturning = req.user.role === 'team' && shiftIndex === 0 &&
+            (clockInUser?.timingType || 'normal') === 'normal' &&
+            existingShift?.clockOut && existingShift.leaveReason;
+        if (existingShift?.clockIn && !isReturning) {
             return res.status(400).json({ message: `Already clocked in for Shift ${shiftIndex + 1} today` });
         }
 
-        if (!existingShift) {
+        const clockInTime = new Date();
+        if (!existingShift || isReturning) {
             attendance.shifts.push({
                 shiftIndex,
-                clockIn: new Date(),
+                clockIn: clockInTime,
                 photo: photo || undefined
             });
         } else {
-            existingShift.clockIn = new Date();
+            existingShift.clockIn = clockInTime;
             if (photo) existingShift.photo = photo;
         }
+        if (isReturning) attendance.clockOut = null;
 
         // Set primary clockIn and photo if not set
         if (!attendance.clockIn) {
-            attendance.clockIn = new Date();
+            attendance.clockIn = clockInTime;
         }
         if (photo && !attendance.photo) {
             attendance.photo = photo;
         }
 
         // Pichhli shift ka clock out bhool gaye ho to wo shift apne end time par band ho jaye
-        const clockInUser = await User.findById(req.user.userId).select('timings');
         autoCloseForgottenShifts(attendance, clockInUser?.timings);
 
         await attendance.save();
         res.json({ message: 'Clocked in successfully', attendance });
     } catch (error) {
+        if (error.name === 'VersionError' || error.code === 11000) {
+            return res.status(409).json({ message: 'Attendance changed. Refresh and check your current status.' });
+        }
         res.status(500).json({ message: 'Error clocking in', error: error.message });
     }
 };
@@ -113,6 +121,14 @@ exports.clockOut = async (req, res) => {
     try {
         const today = moment().format('YYYY-MM-DD');
         const shiftIndex = parseInt(req.body.shiftIndex !== undefined ? req.body.shiftIndex : 0, 10);
+        const { leaveReason, clockIn } = req.body;
+        const user = await User.findById(req.user.userId).select('timingType timings');
+        if (leaveReason !== undefined && (
+            req.user.role !== 'team' || shiftIndex !== 0 || (user?.timingType || 'normal') !== 'normal' ||
+            typeof leaveReason !== 'string' || !leaveReason.trim() || leaveReason.trim().length > 500
+        )) {
+            return res.status(400).json({ message: 'Temporary leave requires a reason of 1 to 500 characters and is available for full-day team members.' });
+        }
 
         let attendance = await Attendance.findOne({ userId: req.user.userId, date: today });
         if (!attendance) {
@@ -120,13 +136,13 @@ exports.clockOut = async (req, res) => {
         }
 
         if (!attendance.shifts) attendance.shifts = [];
-        let shift = attendance.shifts.find(s => s.shiftIndex === shiftIndex);
+        let shift = attendance.shifts.findLast(s => s.shiftIndex === shiftIndex);
         
         // Backward compatibility if shifts array was empty but clockIn exists
         if (!shift || !shift.clockIn) {
             if (shiftIndex === 0 && attendance.clockIn && !attendance.clockOut) {
                 shift = { shiftIndex: 0, clockIn: attendance.clockIn };
-                attendance.shifts.push(shift);
+                shift = attendance.shifts[attendance.shifts.push(shift) - 1];
             } else {
                 return res.status(400).json({ message: `No clock in found for Shift ${shiftIndex + 1}` });
             }
@@ -136,13 +152,16 @@ exports.clockOut = async (req, res) => {
             return res.status(400).json({ message: `Already clocked out for Shift ${shiftIndex + 1}` });
         }
 
+        if (clockIn !== undefined && new Date(clockIn).getTime() !== shift.clockIn.getTime()) {
+            return res.status(409).json({ message: 'Attendance changed. Refresh and check your current status.' });
+        }
         shift.clockOut = new Date();
-        attendance.clockOut = new Date();
+        if (leaveReason !== undefined) shift.leaveReason = leaveReason.trim();
+        attendance.clockOut = shift.clockOut;
 
         // Calculate hours across all completed shifts if not manually overridden
         if (!attendance.isManualOverride) {
-            const user = await User.findById(req.user.userId);
-            const scheduledMinutes = calculateScheduledMinutes(user.timings);
+            const scheduledMinutes = calculateScheduledMinutes(user?.timings);
             
             let totalWorkedMinutes = 0;
             attendance.shifts.forEach(s => {
@@ -164,6 +183,9 @@ exports.clockOut = async (req, res) => {
         await attendance.save();
         res.json({ message: 'Clocked out successfully', attendance });
     } catch (error) {
+        if (error.name === 'VersionError') {
+            return res.status(409).json({ message: 'Attendance changed. Refresh and check your current status.' });
+        }
         res.status(500).json({ message: 'Error clocking out', error: error.message });
     }
 };

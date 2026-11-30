@@ -53,6 +53,7 @@ const dailyReportSchema = new mongoose.Schema({
         totalLeads: { type: Number, default: 0 },
         todayLeads: { type: Number, default: 0 },
         followupCalls: { type: Number, default: 0 },
+        sSeriesCalls: { type: Number, default: 0 },
         convertedLeadsTotal: { type: Number, default: 0 },
         convertedLeadsToday: { type: Number, default: 0 },
         phoneLeads: { type: Number, default: 0 },

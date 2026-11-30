@@ -14,6 +14,7 @@ const attendanceSchema = new mongoose.Schema({
         shiftIndex: { type: Number, default: 0 },
         clockIn: { type: Date },
         clockOut: { type: Date },
+        leaveReason: { type: String, trim: true, maxlength: 500 },
         photo: { type: String } // Live photo captured at clock in
     }],
     photo: {
@@ -34,7 +35,7 @@ const attendanceSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     }
-}, { timestamps: true });
+}, { timestamps: true, optimisticConcurrency: true });
 
 // A user can only have one attendance record per day
 attendanceSchema.index({ userId: 1, date: 1 }, { unique: true });

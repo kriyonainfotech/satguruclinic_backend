@@ -6,7 +6,20 @@ const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permi
 const reportFields = {
     'attendanceTiming': 'section-attendanceTiming',
     'targetSales': 'section-targetSales',
-    'callingLeads': 'section-callingLeads',
+    'callingLeads.totalCallingTarget': 'section-callingLeads',
+    'callingLeads.totalCallingDone': 'section-callingLeads',
+    'callingLeads.todayCalling': 'section-callingLeads',
+    'callingLeads.totalLeads': 'section-callingLeads',
+    'callingLeads.todayLeads': 'section-callingLeads',
+    'callingLeads.convertedLeadsTotal': 'section-callingLeads',
+    'callingLeads.convertedLeadsToday': 'section-callingLeads',
+    'callingLeads.phoneLeads': 'section-callingLeads',
+    'callingLeads.metaLeads': 'section-callingLeads',
+    'callingLeads.mediumCalls': 'section-callingLeads',
+    'callingLeads.followupCalls': 'calling-followup',
+    'callingLeads.sSeriesCalls': 'calling-s-series',
+    'callingLeads.googleReviewsTarget': 'calling-google-review',
+    'callingLeads.googleReviewsDone': 'calling-google-review',
     'patientDetails': 'section-patientDetails',
     'taskManagement': 'section-taskManagement',
     'compliance': 'section-compliance',
@@ -66,7 +79,7 @@ exports.saveReport = async (req, res) => {
             if (!canAccessField(permissions, action)) continue;
             const [section, field] = path.split('.');
             const value = field ? req.body[section]?.[field] : req.body[section];
-            if (field && value !== undefined && (typeof value !== 'string' || value.length > 1000)) {
+            if (section === 'operations' && value !== undefined && (typeof value !== 'string' || value.length > 1000)) {
                 return res.status(400).json({ message: 'Operations entries must be text up to 1,000 characters' });
             }
             if (value !== undefined) payload[path] = value;
