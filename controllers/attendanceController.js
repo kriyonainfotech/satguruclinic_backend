@@ -51,7 +51,7 @@ exports.clockIn = async (req, res) => {
         await runPhotoCleanup();
         const today = moment().format('YYYY-MM-DD');
         const shiftIndex = parseInt(req.body.shiftIndex !== undefined ? req.body.shiftIndex : 0, 10);
-        const { photo, isMobile } = req.body;
+        const { photo, isMobile, leaveReason } = req.body;
         const clockInUser = await User.findById(req.user.userId).select('timingType timings');
         
         // Team member requires live photo verification when clocking in via mobile device
@@ -78,7 +78,23 @@ exports.clockIn = async (req, res) => {
             (shiftIndex === 0 && attendance.shifts.length === 0 && attendance.clockIn ? attendance : null);
         const isReturning = req.user.role === 'team' && shiftIndex === 0 &&
             (clockInUser?.timingType || 'normal') === 'normal' &&
-            existingShift?.clockOut && existingShift.leaveReason;
+            existingShift?.clockIn && existingShift.clockOut;
+        if (isReturning && !existingShift.leaveReason) {
+            if (typeof leaveReason !== 'string' || !leaveReason.trim() || leaveReason.trim().length > 500) {
+                return res.status(400).json({ message: 'Enter a reason of 1 to 500 characters to clock in again.' });
+            }
+            if (existingShift === attendance) {
+                attendance.shifts.push({
+                    shiftIndex,
+                    clockIn: attendance.clockIn,
+                    clockOut: attendance.clockOut,
+                    photo: attendance.photo,
+                    leaveReason: leaveReason.trim()
+                });
+            } else {
+                existingShift.leaveReason = leaveReason.trim();
+            }
+        }
         if (existingShift?.clockIn && !isReturning) {
             return res.status(400).json({ message: `Already clocked in for Shift ${shiftIndex + 1} today` });
         }
