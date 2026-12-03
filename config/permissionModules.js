@@ -179,6 +179,9 @@ const PERMISSION_MODULES = [
         ]
     },
     {
+        key: 'my-checklists', label: 'My Checklists', defaults: { admin: false, team: true },
+    },
+    {
         key: 'complaints', label: 'Complaint Box', defaults: { admin: true, team: true },
         actions: [
             { key: 'create', label: 'Add Complaint', defaults: { admin: true, team: true } },

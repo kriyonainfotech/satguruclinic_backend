@@ -5,6 +5,10 @@ const checklistTemplateSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  frequency: { type: String, enum: ['daily', 'weekly', 'monthly'], default: null },
+  taskVisible: { type: Boolean, default: true },
+  audience: { type: [mongoose.Schema.Types.ObjectId], default: null },
+  teamAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   items: [{
     text: String
   }],

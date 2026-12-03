@@ -1,8 +1,12 @@
 const mongoose = require('mongoose');
 const Task = require('../models/Task');
+const ChecklistTemplate = require('../models/ChecklistTemplate');
 const User = require('../models/User');
 const { hasPermission } = require('../utils/permissions');
 const { getAssignMatrix, canAssignByMatrix, isRowCustom } = require('../utils/taskAssign');
+
+const isVisibleTaskChecklist = id => mongoose.isValidObjectId(id) &&
+    ChecklistTemplate.exists({ _id: id, frequency: null, taskVisible: { $ne: false } });
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
 
@@ -56,6 +60,8 @@ exports.createTask = async (req, res) => {
         // Ek se zyada dates = Bulk Add, warna normal Add Task
         const createAction = datesToProcess.length > 1 ? 'tasks:bulk-add' : 'tasks:create';
         if (!(await hasPermission(req.user, createAction))) return denied(res);
+
+        if (checklistTemplate && !await isVisibleTaskChecklist(checklistTemplate)) return res.status(400).json({ message: 'This checklist is no longer available for new tasks.' });
 
         // Support ALL_TEAM, ALL_ADMIN, array of user IDs or single ID
         let targetIds = [];
@@ -340,6 +346,11 @@ exports.updateTask = async (req, res) => {
         const task = await Task.findById(id);
         if (!task) {
             return res.status(404).json({ message: 'Task not found' });
+        }
+
+        if (checklistTemplate && String(checklistTemplate) !== String(task.checklistTemplate) &&
+            !await isVisibleTaskChecklist(checklistTemplate)) {
+            return res.status(400).json({ message: 'This checklist is not available for tasks.' });
         }
 
         // Team members can only edit their own tasks (ya senior apne junior ke tasks)
