@@ -5,6 +5,9 @@ const authMiddleware = require('../middleware/authMiddleware');
 
 router.use(authMiddleware);
 
+router.get('/payroll-incentives', settingController.getPayrollIncentives);
+router.put('/payroll-incentives', settingController.updatePayrollIncentives);
+
 router.get('/', settingController.getSettings);
 router.put('/', settingController.updateSettings);
 

@@ -96,6 +96,7 @@ app.use('/api/invoices', require('./routes/invoiceRoutes'));
 app.use('/api/collections', require('./routes/collectionRoutes'));
 app.use('/api/expense-categories', require('./routes/expenseCategoryRoutes'));
 app.use('/api/home-expenses', require('./routes/homeExpenseRoutes'));
+app.use('/api/clinic-expenses', require('./routes/clinicExpenseRoutes'));
 app.use('/api/expenses', require('./routes/expenseRoutes'));
 app.use('/api/dashboard', require('./routes/dashboardRoutes'));
 app.use('/api/leads', require('./routes/leadRoutes'));

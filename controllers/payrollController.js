@@ -4,7 +4,9 @@ const Attendance = require('../models/Attendance');
 const Task = require('../models/Task');
 const Expense = require('../models/Expense');
 const Invoice = require('../models/Invoice');
+const ManualPayrollSale = require('../models/ManualPayrollSale');
 const Lead = require('../models/Lead');
+const ManualPayrollLead = require('../models/ManualPayrollLead');
 const moment = require('moment');
 const { calculatePerformance } = require('../utils/performanceHelper');
 const { hasPermission } = require('../utils/permissions');
@@ -12,11 +14,7 @@ const { autoCloseForgottenShifts, calculateScheduledMinutes, clinicNow, getWorke
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
 
-// Commission given to the team member on the total of every sale they make
-const COMMISSION_RATE = 0.05;
-
-// Fixed amount given to a telecaller for every lead they convert (status 'Won')
-const LEAD_BONUS = 25;
+const { getIncentives } = require('../utils/payrollIncentives');
 
 // Lead conversion bonus sirf telecaller category ke team members ko milta hai
 const isTelecaller = (user) => (user?.category || '').trim().toLowerCase() === 'telecaller';
@@ -34,41 +32,46 @@ const wonLeadsQuery = (start, end) => ({
     ]
 });
 
-const getCommissionAmount = (invoice) => Math.round((invoice.total || 0) * COMMISSION_RATE);
+const getCommissionAmount = (invoice, salesPercent) => Math.round((invoice.total || 0) * salesPercent / 100);
 
 // Sales made by a user in the given month, with commission status
-const buildSalesSummary = (invoices) => {
+const buildSalesSummary = (invoices, salesPercent) => {
     const sales = invoices.map(inv => ({
         _id: inv._id,
-        date: inv.date || moment(inv.createdAt).format('D MMM YYYY'),
-        client: inv.client,
+        date: inv instanceof ManualPayrollSale ? moment(inv.date, 'YYYY-MM-DD').format('D MMM YYYY') : inv.date || moment(inv.createdAt).format('D MMM YYYY'),
+        client: inv instanceof ManualPayrollSale ? 'Manual Sale' : inv.client,
         work: inv.work,
         total: inv.total || 0,
         saleAmount: inv.total || 0,
-        commission: inv.commissionAdded ? (inv.commissionAmount || 0) : getCommissionAmount(inv),
+        saleCount: inv.saleCount ?? 1,
+        manualDate: inv instanceof ManualPayrollSale ? inv.date : undefined,
+        commission: inv.commissionAdded ? (inv.commissionAmount || 0) : getCommissionAmount(inv, salesPercent),
         commissionAdded: !!inv.commissionAdded
     }));
+    const saleCount = sales.reduce((sum, sale) => sum + sale.saleCount, 0);
     const totalSales = sales.reduce((sum, s) => sum + s.saleAmount, 0);
     const commissionAdded = sales.filter(s => s.commissionAdded).reduce((sum, s) => sum + s.commission, 0);
     const commissionPending = sales.filter(s => !s.commissionAdded).reduce((sum, s) => sum + s.commission, 0);
-    return { sales, totalSales, commissionAdded, commissionPending };
+    return { sales, saleCount, totalSales, commissionAdded, commissionPending };
 };
 
 // Leads converted by a telecaller in the given month, with bonus status
-const buildLeadsSummary = (leadDocs) => {
+const buildLeadsSummary = (leadDocs, leadAmount) => {
     const leads = leadDocs.map(lead => ({
         _id: lead._id,
-        date: moment(lead.wonAt || lead.updatedAt).format('D MMM YYYY'),
-        fullName: lead.fullName,
+        date: (lead instanceof ManualPayrollLead ? moment(lead.date, 'YYYY-MM-DD') : moment(lead.wonAt || lead.updatedAt)).format('D MMM YYYY'),
+        fullName: lead instanceof ManualPayrollLead ? 'Manual Converted Leads' : lead.fullName,
+        leadCount: lead.leadCount ?? 1,
+        manualDate: lead instanceof ManualPayrollLead ? lead.date : undefined,
         mobile: lead.mobile,
         source: lead.source,
         status: lead.status,
-        bonus: lead.bonusAdded ? (lead.bonusAmount || 0) : LEAD_BONUS,
+        bonus: lead.bonusAdded ? (lead.bonusAmount || 0) : leadAmount * (lead.leadCount ?? 1),
         bonusAdded: !!lead.bonusAdded
     }));
     const bonusAdded = leads.filter(l => l.bonusAdded).reduce((sum, l) => sum + l.bonus, 0);
     const bonusPending = leads.filter(l => !l.bonusAdded).reduce((sum, l) => sum + l.bonus, 0);
-    return { leads, totalLeads: leads.length, bonusAdded, bonusPending };
+    return { leads, totalLeads: leads.reduce((sum, lead) => sum + lead.leadCount, 0), bonusAdded, bonusPending };
 };
 
 const summarizeWorkday = (attendance, scheduledMinutes, now) => {
@@ -86,6 +89,45 @@ const summarizeWorkday = (attendance, scheduledMinutes, now) => {
     if (minutes >= scheduledMinutes * 0.75) return { hours, status: 'present' };
     if (minutes >= scheduledMinutes * 0.3) return { hours, status: 'half-day' };
     return { hours, status: 'short-time' };
+};
+
+const summarizePayrollDay = (attendance, user, scheduledMinutes, now) => {
+    const day = summarizeWorkday(attendance, scheduledMinutes, now);
+    if (user.role !== 'team' || momentOn(attendance.date, '00:00').day() !== 0 ||
+        attendance.date > now.format('YYYY-MM-DD')) {
+        return { ...day, paidHours: day.hours, sundayExtraHours: 0 };
+    }
+
+    const eveningStart = momentOn(attendance.date, user.timings?.[1]?.startTime || '16:30');
+    const shifts = attendance.shifts?.filter(shift => shift.clockIn) || [];
+    if (!shifts.length && attendance.clockIn) shifts.push(attendance);
+
+    const eveningShifts = shifts.filter(shift =>
+        moment(shift.clockIn).isSameOrAfter(eveningStart) || (user.timings?.length > 1 && shift.shiftIndex === 1)
+    );
+    const daytimeShifts = shifts.filter(shift => !eveningShifts.includes(shift));
+    const daytimeMinutes = getWorkedMinutes({
+        shifts: daytimeShifts.map(shift => ({
+            clockIn: shift.clockIn,
+            clockOut: moment.min(moment(shift.clockOut || now), eveningStart),
+        })),
+    }, scheduledMinutes, now);
+    const hasManualDay = !shifts.length && ['present', 'half-day'].includes(day.status);
+    const hasFullDayCredit = hasManualDay || daytimeMinutes >= scheduledMinutes * 0.3;
+    const sundayExtraHours = Math.floor(getWorkedMinutes({
+        shifts: eveningShifts.map(shift => ({
+            clockIn: moment.max(moment(shift.clockIn), eveningStart),
+            clockOut: shift.clockOut,
+        })),
+    }, scheduledMinutes, now) / 15) * 0.25;
+
+    return {
+        ...day,
+        status: hasFullDayCredit ? 'present' : day.status,
+        paidHours: hasFullDayCredit ? scheduledMinutes / 60 + sundayExtraHours : day.hours,
+        sundayExtraHours: hasFullDayCredit ? sundayExtraHours : Math.min(sundayExtraHours, day.hours),
+        sundayFullDay: hasFullDayCredit,
+    };
 };
 
 exports.getPayroll = async (req, res) => {
@@ -148,8 +190,18 @@ exports.getPayroll = async (req, res) => {
             createdAt: { $gte: startDate.toDate(), $lte: endDate.toDate() }
         }).sort({ createdAt: -1 });
 
+        const manualSales = await ManualPayrollSale.find({
+            date: { $gte: startDate.format('YYYY-MM-DD'), $lte: endDate.format('YYYY-MM-DD') },
+            createdBy: { $in: users.map(user => user._id) },
+        }).sort({ date: -1 });
+
         // Leads converted (Won) this month - telecaller conversion bonus
         const monthLeads = await Lead.find(wonLeadsQuery(startDate.toDate(), endDate.toDate())).sort({ wonAt: -1 });
+
+        const manualLeads = await ManualPayrollLead.find({
+            assignedTo: { $in: users.filter(isTelecaller).map(user => user._id) },
+            date: { $gte: startDate.format('YYYY-MM-DD'), $lte: endDate.format('YYYY-MM-DD') },
+        }).sort({ date: -1 });
 
         // Find all salary expenses for this month/year
         const salaryExpenses = await Expense.find({
@@ -158,6 +210,7 @@ exports.getPayroll = async (req, res) => {
             year: year
         });
 
+        const incentives = await getIncentives();
         let totalPayroll = 0;
         let accruedTillDate = 0;
         let totalPaid = 0;
@@ -170,12 +223,20 @@ exports.getPayroll = async (req, res) => {
             let leave = 0;
 
             let totalHoursWorked = 0;
+            let attendancePaidHours = 0;
+            let sundayExtraHours = 0;
+            const fullDays = new Set();
+            const sundayEveningHoursByDate = new Map();
             const scheduledMinutes = calculateScheduledMinutes(user.timings);
             const standardDailyHours = scheduledMinutes / 60;
 
             userAttendance.forEach(a => {
-                const day = summarizeWorkday(a, scheduledMinutes, today);
+                const day = summarizePayrollDay(a, user, scheduledMinutes, today);
                 totalHoursWorked += day.hours;
+                attendancePaidHours += day.paidHours;
+                sundayExtraHours += day.sundayExtraHours;
+                if (day.sundayExtraHours > 0) sundayEveningHoursByDate.set(a.date, day.sundayExtraHours);
+                if (day.sundayFullDay) fullDays.add(a.date);
                 if (day.status === 'present') present++;
                 else if (day.status === 'half-day') halfDay++;
             });
@@ -197,7 +258,7 @@ exports.getPayroll = async (req, res) => {
             let holidayHours = 0;
             let paidHolidayDays = 0;
             officialHolidays.forEach(h => {
-                const hasAttendanceForHoliday = userAttendance.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
+                const hasAttendanceForHoliday = fullDays.has(h.date) || userAttendance.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
                 if (h.isPaid && !hasAttendanceForHoliday) {
                     if (h.date <= today.format('YYYY-MM-DD')) {
                         holidayHours += (h.isHalfDay ? standardDailyHours / 2 : standardDailyHours);
@@ -206,13 +267,15 @@ exports.getPayroll = async (req, res) => {
                 }
             });
             
-            const paidHours = totalHoursWorked + holidayHours;
+            const paidHours = attendancePaidHours + holidayHours;
             const salesSummary = buildSalesSummary(
-                monthInvoices.filter(inv => inv.createdBy.toString() === user._id.toString())
+                [...monthInvoices, ...manualSales].filter(inv => inv.createdBy.toString() === user._id.toString()),
+                incentives.salesPercent
             );
             const userIsTelecaller = isTelecaller(user);
             const leadsSummary = buildLeadsSummary(
-                userIsTelecaller ? monthLeads.filter(lead => getLeadOwnerId(lead) === user._id.toString()) : []
+                userIsTelecaller ? [...monthLeads, ...manualLeads].filter(lead => getLeadOwnerId(lead) === user._id.toString()) : [],
+                incentives.leadAmount
             );
             const attendanceEarned = paidHours * oneHourSalary;
             const earned = attendanceEarned + salesSummary.commissionAdded + leadsSummary.bonusAdded;
@@ -248,6 +311,7 @@ exports.getPayroll = async (req, res) => {
                     halfDay,
                     leave,
                     totalHoursWorked: Math.round(totalHoursWorked * 100) / 100,
+                    sundayExtraHours,
                     paidHolidays: paidHolidayDays
                 },
                 // Poore din (decimal nahi): Full Day + Half Day + Paid Holiday
@@ -255,22 +319,39 @@ exports.getPayroll = async (req, res) => {
                 daysInMonth,
                 earned: Math.round(earned),
                 attendanceEarned: Math.round(attendanceEarned),
+                sundayExtraPay: Math.round(sundayExtraHours * oneHourSalary),
                 salesSummary,
                 leadsSummary,
                 salary,
                 paid: userPaid,
                 pendingAmount: Math.max(0, Math.round(earned) - userPaid),
-                records: userAttendance
+                records: userAttendance.map(record => {
+                    const eveningHours = sundayEveningHoursByDate.get(record.date) || 0;
+                    if (!fullDays.has(record.date) && !eveningHours) return record;
+                    return {
+                        ...record.toObject(),
+                        sundayFullDay: fullDays.has(record.date),
+                        sundayEveningHours: eveningHours,
+                        sundayEveningPay: Math.round(eveningHours * oneHourSalary),
+                    };
+                })
             });
         }));
 
         res.json({
             summary: {
                 totalPayroll,
-                workingDays: daysInMonth, // or days excluding sundays if you want
+                workingDays: daysInMonth,
                 accruedTillDate: Math.round(accruedTillDate),
                 totalPaid: Math.round(totalPaid)
             },
+            incentives,
+            supportsManualIncentives: true,
+            supportsManualSales: true,
+            supportsManualSaleCount: true,
+            supportsManualSaleChanges: true,
+            supportsManualLeadCount: true,
+            supportsManualLeadChanges: true,
             details: payrollDetails,
             officialHolidays
         });
@@ -356,13 +437,17 @@ exports.getMyWallet = async (req, res) => {
         let halfDay = 0;
         let leave = 0;
 
-        let totalHoursWorked = 0;
+        let attendancePaidHours = 0;
+        let sundayExtraHours = 0;
+        const fullDays = new Set();
         const scheduledMinutes = calculateScheduledMinutes(user.timings);
         const standardDailyHours = scheduledMinutes / 60;
 
         attendanceRecords.forEach(a => {
-            const day = summarizeWorkday(a, scheduledMinutes, today);
-            totalHoursWorked += day.hours;
+            const day = summarizePayrollDay(a, user, scheduledMinutes, today);
+            attendancePaidHours += day.paidHours;
+            sundayExtraHours += day.sundayExtraHours;
+            if (day.sundayFullDay) fullDays.add(a.date);
             if (day.status === 'present') present++;
             else if (day.status === 'half-day') halfDay++;
         });
@@ -383,7 +468,7 @@ exports.getMyWallet = async (req, res) => {
         let holidayHours = 0;
         let extraPaidDaysFromHolidays = 0;
         officialHolidays.forEach(h => {
-            const hasAttendanceForHoliday = attendanceRecords.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
+            const hasAttendanceForHoliday = fullDays.has(h.date) || attendanceRecords.some(a => a.date === h.date && (a.status==='present' || a.status==='half-day'));
             if (h.isPaid && !hasAttendanceForHoliday) {
                 if (h.date <= today.format('YYYY-MM-DD')) {
                     holidayHours += (h.isHalfDay ? standardDailyHours / 2 : standardDailyHours);
@@ -392,18 +477,27 @@ exports.getMyWallet = async (req, res) => {
             }
         });
         
-        const paidHours = totalHoursWorked + holidayHours;
+        const paidHours = attendancePaidHours + holidayHours;
         const myInvoices = await Invoice.find({
             createdBy: userId,
             total: { $gt: 0 },
             createdAt: { $gte: startDate.toDate(), $lte: endDate.toDate() }
         });
-        const salesSummary = buildSalesSummary(myInvoices);
+        const incentives = await getIncentives();
+        const manualSales = await ManualPayrollSale.find({
+            createdBy: userId,
+            date: { $gte: startDate.format('YYYY-MM-DD'), $lte: endDate.format('YYYY-MM-DD') },
+        });
+        const salesSummary = buildSalesSummary([...myInvoices, ...manualSales], incentives.salesPercent);
         const userIsTelecaller = isTelecaller(user);
         const myLeads = userIsTelecaller
             ? (await Lead.find(wonLeadsQuery(startDate.toDate(), endDate.toDate()))).filter(lead => getLeadOwnerId(lead) === userId.toString())
             : [];
-        const leadsSummary = buildLeadsSummary(myLeads);
+        const manualLeads = userIsTelecaller ? await ManualPayrollLead.find({
+            assignedTo: userId,
+            date: { $gte: startDate.format('YYYY-MM-DD'), $lte: endDate.format('YYYY-MM-DD') },
+        }) : [];
+        const leadsSummary = buildLeadsSummary([...myLeads, ...manualLeads], incentives.leadAmount);
         const earned = paidHours * oneHourSalary + salesSummary.commissionAdded + leadsSummary.bonusAdded;
 
         res.json({
@@ -414,12 +508,100 @@ exports.getMyWallet = async (req, res) => {
             totalLeads: leadsSummary.totalLeads,
             isTelecaller: userIsTelecaller,
             target: salary,
-            stats: { present, halfDay, leave, paidHolidays: extraPaidDaysFromHolidays, officialHolidaysPassed },
+            sundayExtraPay: Math.round(sundayExtraHours * oneHourSalary),
+            stats: { present, halfDay, leave, sundayExtraHours, paidHolidays: extraPaidDaysFromHolidays, officialHolidaysPassed },
             progress: salary > 0 ? Math.round((earned / salary) * 100) : 0
         });
 
     } catch (error) {
         res.status(500).json({ message: 'Error fetching wallet data', error: error.message });
+    }
+};
+
+exports.createManualLead = async (req, res) => {
+    try {
+        const { role, userId } = req.user;
+        if (!['admin', 'superadmin'].includes(role) || !await hasPermission(req.user, 'payroll:incentives')) return denied(res);
+        const { employeeId, date, leadCount, requestId } = req.body || {};
+        if (!/^[a-f0-9]{24}$/i.test(employeeId || '') || !moment(date, 'YYYY-MM-DD', true).isValid() ||
+            !Number.isSafeInteger(leadCount) || leadCount < 1 || !/^[a-f0-9-]{36}$/i.test(requestId || '')) {
+            return res.status(400).json({ message: 'Enter a valid date and a positive whole number of converted leads.' });
+        }
+        const employee = await User.findById(employeeId).select('role adminId category');
+        if (!isTelecaller(employee) ||
+            (role === 'admin' ? String(employee.adminId) !== String(userId) : !['admin', 'team'].includes(employee.role))) {
+            return denied(res);
+        }
+        const filter = { _id: 'manual-' + requestId, assignedTo: employeeId, recordedBy: userId };
+        const lead = await ManualPayrollLead.findOneAndUpdate(filter, {
+            $setOnInsert: { date, leadCount },
+        }, { upsert: true, new: true });
+        res.status(201).json(lead);
+    } catch (error) {
+        res.status(500).json({ message: 'Could not add manual converted leads.' });
+    }
+};
+
+const changeManualEntry = async (req, res, { remove, isLead }) => {
+    try {
+        const { role, userId } = req.user;
+        if (!['admin', 'superadmin'].includes(role) || !await hasPermission(req.user, 'payroll:incentives')) return denied(res);
+        const Model = isLead ? ManualPayrollLead : ManualPayrollSale;
+        const entry = await Model.findById(req.params.id);
+        if (!entry) return res.status(404).json({ message: 'Manual entry not found.' });
+        if (role === 'admin') {
+            const employee = await User.findById(isLead ? entry.assignedTo : entry.createdBy).select('adminId');
+            if (!employee || String(employee.adminId) !== String(userId)) return denied(res);
+        }
+
+        const { date, leadCount, saleCount, amount } = req.body || {};
+        const count = isLead ? leadCount : saleCount;
+        const validAmount = isLead || (Number.isFinite(amount) && amount >= 0 && Number.isSafeInteger(Math.round(amount * 100)));
+        if (!remove && (!moment(date, 'YYYY-MM-DD', true).isValid() || !Number.isSafeInteger(count) || count < 1 || !validAmount)) {
+            return res.status(400).json({ message: 'Enter a valid date, a positive whole count and a valid amount where applicable.' });
+        }
+
+        const creditedField = isLead ? 'bonusAdded' : 'commissionAdded';
+        const filter = { _id: entry.id, [creditedField]: { $ne: true } };
+        const fields = isLead ? { date, leadCount } : { date, saleCount, total: Math.round(amount * 100) / 100 };
+        const result = remove ? await Model.deleteOne(filter) : await Model.updateOne(filter, { $set: fields });
+        if (!(remove ? result.deletedCount : result.matchedCount)) {
+            return res.status(409).json({ message: 'Refresh payroll. If the incentive was credited, undo it before changing the entry.' });
+        }
+        res.sendStatus(204);
+    } catch (error) {
+        res.status(500).json({ message: 'Could not change the manual entry.' });
+    }
+};
+
+exports.editManualLead = (req, res) => changeManualEntry(req, res, { isLead: true });
+exports.deleteManualLead = (req, res) => changeManualEntry(req, res, { isLead: true, remove: true });
+exports.editManualSale = (req, res) => changeManualEntry(req, res, { isLead: false });
+exports.deleteManualSale = (req, res) => changeManualEntry(req, res, { isLead: false, remove: true });
+
+exports.createManualSale = async (req, res) => {
+    try {
+        const { role, userId } = req.user;
+        if (!['admin', 'superadmin'].includes(role) || !await hasPermission(req.user, 'payroll:incentives')) return denied(res);
+        const { employeeId, date, amount, saleCount = 1, requestId } = req.body || {};
+        if (!/^[a-f0-9]{24}$/i.test(employeeId || '') ||
+            !moment(date, 'YYYY-MM-DD', true).isValid() ||
+            !Number.isSafeInteger(saleCount) || saleCount < 1 ||
+            !Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(Math.round(amount * 100)) ||
+            !/^[a-f0-9-]{36}$/i.test(requestId || '')) {
+            return res.status(400).json({ message: 'Enter a valid sale date, a positive whole number of sales and a non-negative amount.' });
+        }
+        const employee = await User.findById(employeeId).select('role adminId');
+        if (!employee || (role === 'admin' ? String(employee.adminId) !== String(userId) : !['admin', 'team'].includes(employee.role))) {
+            return denied(res);
+        }
+        const filter = { _id: 'manual-' + requestId, createdBy: employeeId, recordedBy: userId };
+        const sale = await ManualPayrollSale.findOneAndUpdate(filter, {
+            $setOnInsert: { date, saleCount, total: Math.round(amount * 100) / 100 },
+        }, { upsert: true, new: true });
+        res.status(201).json(sale);
+    } catch (error) {
+        res.status(500).json({ message: 'Could not add the manual sale.' });
     }
 };
 
@@ -432,14 +614,37 @@ exports.toggleSaleCommission = async (req, res) => {
         }
         if (!(await hasPermission(req.user, 'payroll:incentives'))) return denied(res);
 
-        const invoice = await Invoice.findById(req.params.invoiceId);
+        const isManual = req.params.invoiceId.startsWith('manual-');
+        const Sale = isManual ? ManualPayrollSale : Invoice;
+        const invoice = await Sale.findById(req.params.invoiceId);
+        if (isManual && invoice && userRole === 'admin') {
+            const employee = await User.findById(invoice.createdBy).select('adminId');
+            if (!employee || String(employee.adminId) !== String(req.user.userId)) return denied(res);
+        }
         if (!invoice) return res.status(404).json({ message: 'Sale not found' });
         if (!invoice.createdBy) return res.status(400).json({ message: 'This sale is not linked to any team member' });
 
         const add = req.body.add !== false;
+        const { amount } = req.body;
+        if (add && amount !== undefined && (!Number.isSafeInteger(amount) || amount < 0)) {
+            return res.status(400).json({ message: 'Enter a non-negative whole rupee amount.' });
+        }
+        if (add && invoice.commissionAdded) return res.json({ invoice });
+        if (isManual) {
+            const { salesPercent } = add ? await getIncentives() : {};
+            const updated = await ManualPayrollSale.findOneAndUpdate(
+                { _id: invoice.id, total: invoice.total, commissionAdded: invoice.commissionAdded },
+                add ? { $set: { commissionAdded: true, commissionAmount: amount ?? getCommissionAmount(invoice, salesPercent), commissionAddedAt: new Date() } }
+                    : { $set: { commissionAdded: false, commissionAmount: 0 }, $unset: { commissionAddedAt: 1 } },
+                { new: true }
+            );
+            if (!updated) return res.status(409).json({ message: 'The entry changed. Refresh payroll and try again.' });
+            return res.json({ invoice: updated });
+        }
         if (add) {
+            const { salesPercent } = await getIncentives();
             invoice.commissionAdded = true;
-            invoice.commissionAmount = getCommissionAmount(invoice);
+            invoice.commissionAmount = amount ?? getCommissionAmount(invoice, salesPercent);
             invoice.commissionAddedAt = new Date();
         } else {
             invoice.commissionAdded = false;
@@ -467,14 +672,24 @@ exports.toggleLeadBonus = async (req, res) => {
         }
         if (!(await hasPermission(req.user, 'payroll:incentives'))) return denied(res);
 
-        const lead = await Lead.findById(req.params.leadId);
+        const isManual = req.params.leadId.startsWith('manual-');
+        const LeadRecord = isManual ? ManualPayrollLead : Lead;
+        const lead = await LeadRecord.findById(req.params.leadId);
         if (!lead) return res.status(404).json({ message: 'Lead not found' });
         const ownerId = getLeadOwnerId(lead);
         if (!ownerId) return res.status(400).json({ message: 'This lead is not linked to any team member' });
+        if (isManual && userRole === 'admin') {
+            const employee = await User.findById(ownerId).select('adminId');
+            if (!employee || String(employee.adminId) !== String(req.user.userId)) return denied(res);
+        }
 
         const add = req.body.add !== false;
+        const { amount } = req.body;
+        if (add && amount !== undefined && (!Number.isSafeInteger(amount) || amount < 0)) {
+            return res.status(400).json({ message: 'Enter a non-negative whole rupee amount.' });
+        }
         if (add) {
-            if (lead.status !== 'Won') {
+            if (!isManual && lead.status !== 'Won') {
                 return res.status(400).json({ message: 'Bonus is only given for converted (Won) leads' });
             }
             const owner = await User.findById(ownerId).select('category');
@@ -482,9 +697,22 @@ exports.toggleLeadBonus = async (req, res) => {
                 return res.status(400).json({ message: 'Lead conversion bonus is only for telecallers' });
             }
         }
+        if (add && lead.bonusAdded) return res.json({ lead });
+        if (isManual) {
+            const { leadAmount } = add ? await getIncentives() : {};
+            const updated = await ManualPayrollLead.findOneAndUpdate(
+                { _id: lead.id, leadCount: lead.leadCount, bonusAdded: lead.bonusAdded },
+                add ? { $set: { bonusAdded: true, bonusAmount: amount ?? leadAmount * lead.leadCount, bonusAddedAt: new Date() } }
+                    : { $set: { bonusAdded: false, bonusAmount: 0 }, $unset: { bonusAddedAt: 1 } },
+                { new: true }
+            );
+            if (!updated) return res.status(409).json({ message: 'The entry changed. Refresh payroll and try again.' });
+            return res.json({ lead: updated });
+        }
         if (add) {
+            const { leadAmount } = await getIncentives();
             lead.bonusAdded = true;
-            lead.bonusAmount = LEAD_BONUS;
+            lead.bonusAmount = amount ?? leadAmount * (lead.leadCount ?? 1);
             lead.bonusAddedAt = new Date();
         } else {
             lead.bonusAdded = false;

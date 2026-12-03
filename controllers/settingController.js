@@ -1,5 +1,6 @@
 const Setting = require('../models/Setting');
 const User = require('../models/User');
+const { getIncentives, saveIncentives } = require('../utils/payrollIncentives');
 
 exports.getSettings = async (req, res) => {
     try {
@@ -57,5 +58,29 @@ exports.updateSettings = async (req, res) => {
         res.status(200).json(settings);
     } catch (err) {
         res.status(500).json({ message: err.message });
+    }
+};
+
+exports.getPayrollIncentives = async (req, res) => {
+    if (req.user.role !== 'superadmin') return res.sendStatus(403);
+    try {
+        res.set('Cache-Control', 'no-store').json(await getIncentives());
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load payroll incentives.' });
+    }
+};
+
+exports.updatePayrollIncentives = async (req, res) => {
+    if (req.user.role !== 'superadmin') return res.sendStatus(403);
+    const { salesPercent, leadAmount } = req.body || {};
+    if (!Number.isFinite(salesPercent) || salesPercent < 0 || salesPercent > 100 ||
+        !Number.isSafeInteger(leadAmount) || leadAmount < 0) {
+        return res.status(400).json({ message: 'Enter a sales rate from 0 to 100% and a non-negative whole rupee amount per lead.' });
+    }
+    try {
+        await saveIncentives({ salesPercent, leadAmount });
+        res.json({ salesPercent, leadAmount });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not save payroll incentives.' });
     }
 };
