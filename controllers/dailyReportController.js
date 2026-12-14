@@ -17,11 +17,23 @@ const reportFields = {
     'callingLeads.metaLeads': 'section-callingLeads',
     'callingLeads.mediumCalls': 'section-callingLeads',
     'callingLeads.followupCalls': 'calling-followup',
+    'callingLeads.gpFollowupCallsDone': 'calling-gp-followup',
+    'callingLeads.gpFollowupCallsTotal': 'calling-gp-followup',
     'callingLeads.sSeriesCalls': 'calling-s-series',
     'callingLeads.googleReviewsTarget': 'calling-google-review',
     'callingLeads.googleReviewsDone': 'calling-google-review',
     'patientDetails': 'section-patientDetails',
-    'taskManagement': 'section-taskManagement',
+    'taskManagement.totalTasks': ['section-taskManagement', 'task-progress-own'],
+    'taskManagement.completedTasks': ['section-taskManagement', 'task-progress-own'],
+    'taskManagement.staffTasksCompleted': 'task-progress-staff',
+    'taskManagement.staffTasksTotal': 'task-progress-staff',
+    'taskManagement.taskSheetSubmitted': 'section-taskManagement',
+    'taskManagement.softwareMessagesTotal': 'section-taskManagement',
+    'taskManagement.softwareMessagesDone': 'section-taskManagement',
+    'taskManagement.reviewTargetTotal': 'section-taskManagement',
+    'taskManagement.reviewTargetDone': 'section-taskManagement',
+    'taskManagement.billPaymentTotal': 'section-taskManagement',
+    'taskManagement.billPaymentDone': 'section-taskManagement',
     'compliance': 'section-compliance',
     'followupPending': 'section-followupPending',
     'operations.pcCamera': 'point-pcCamera',
@@ -31,9 +43,10 @@ const reportFields = {
     'operations.ptBill': 'point-ptBill',
 };
 const canAccessField = (permissions, action) => checkPermission(permissions, 'daily-reports:' + action);
+const canAccessReportField = (permissions, actions) => [].concat(actions).some(action => canAccessField(permissions, action));
 const reportProjection = permissions => Object.fromEntries(
     Object.entries(reportFields)
-        .filter(([, action]) => !canAccessField(permissions, action))
+        .filter(([, actions]) => !canAccessReportField(permissions, actions))
         .map(([path]) => [path, 0])
 );
 
@@ -75,8 +88,8 @@ exports.saveReport = async (req, res) => {
             date,
             adminId: employee.adminId || null
         };
-        for (const [path, action] of Object.entries(reportFields)) {
-            if (!canAccessField(permissions, action)) continue;
+        for (const [path, actions] of Object.entries(reportFields)) {
+            if (!canAccessReportField(permissions, actions)) continue;
             const [section, field] = path.split('.');
             const value = field ? req.body[section]?.[field] : req.body[section];
             if (section === 'operations' && value !== undefined && (typeof value !== 'string' || value.length > 1000)) {
@@ -171,6 +184,54 @@ exports.getAllReports = async (req, res) => {
         res.status(200).json(reports);
     } catch (error) {
         res.status(500).json({ message: 'Error fetching daily reports', error: error.message });
+    }
+};
+
+const summarizeTasks = async (query) => {
+    const [summary] = await DailyReport.aggregate([
+        { $match: query },
+        {
+            $group: {
+                _id: null,
+                completed: { $sum: '$taskManagement.completedTasks' },
+                total: { $sum: '$taskManagement.totalTasks' }
+            }
+        },
+        { $project: { _id: 0 } }
+    ]);
+    return summary || { completed: 0, total: 0 };
+};
+
+exports.getTaskProgress = async (req, res) => {
+    try {
+        const permissions = await getUserPermissions(req.user);
+        const canSeeOwn = canAccessField(permissions, 'task-progress-own');
+        const canSeeStaff = canAccessField(permissions, 'task-progress-staff');
+        if (!canSeeOwn && !canSeeStaff) return denied(res);
+
+        const { date, month } = req.query;
+        const period = {};
+        if (date !== undefined) {
+            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                return res.status(400).json({ message: 'Select a valid report date' });
+            }
+            period.date = date;
+        } else if (month !== undefined) {
+            if (typeof month !== 'string' || !/^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/.test(month)) {
+                return res.status(400).json({ message: 'Select a valid report month or year' });
+            }
+            period.date = { $regex: '^' + month };
+        }
+
+        const [own, staff] = await Promise.all([
+            canSeeOwn ? summarizeTasks({ ...period, userId: req.user._id }) : undefined,
+            canSeeStaff ? User.distinct('_id', { role: { $in: ['admin', 'team'] } })
+                .then(staffIds => summarizeTasks({ ...period, userId: { $in: staffIds } })) : undefined
+        ]);
+        res.json({ own, staff });
+    } catch (error) {
+        console.error('Error fetching task progress:', error);
+        res.status(500).json({ message: 'Failed to load task progress' });
     }
 };
 

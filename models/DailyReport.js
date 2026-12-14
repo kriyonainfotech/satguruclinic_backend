@@ -53,6 +53,8 @@ const dailyReportSchema = new mongoose.Schema({
         totalLeads: { type: Number, default: 0 },
         todayLeads: { type: Number, default: 0 },
         followupCalls: { type: Number, default: 0 },
+        gpFollowupCallsDone: { type: Number, min: 0, validate: value => value === null || Number.isInteger(value) },
+        gpFollowupCallsTotal: { type: Number, min: 0, validate: value => value === null || Number.isInteger(value) },
         sSeriesCalls: { type: Number, default: 0 },
         convertedLeadsTotal: { type: Number, default: 0 },
         convertedLeadsToday: { type: Number, default: 0 },
@@ -79,6 +81,8 @@ const dailyReportSchema = new mongoose.Schema({
     taskManagement: {
         totalTasks: { type: Number, default: 0 },
         completedTasks: { type: Number, default: 0 },
+        staffTasksCompleted: { type: Number, min: 0, validate: value => value === null || Number.isInteger(value) },
+        staffTasksTotal: { type: Number, min: 0, validate: value => value === null || Number.isInteger(value) },
         taskSheetSubmitted: { type: String, enum: ['Yes', 'No', ''], default: 'No' },
         softwareMessagesTotal: { type: Number, default: 0 },
         softwareMessagesDone: { type: Number, default: 0 },

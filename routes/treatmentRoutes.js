@@ -8,12 +8,12 @@ const { hasPermission } = require('../utils/permissions');
 const router = express.Router();
 router.use(authMiddleware);
 
-const authorize = (permission, handler) => async (req, res, next) => {
+const handleRequest = (handler, permission) => async (req, res) => {
     try {
-        if (!(await hasPermission(req.user, permission))) {
+        if (permission && !(await hasPermission(req.user, permission))) {
             return res.status(403).json({ message: 'You do not have permission to do this' });
         }
-        await handler(req, res, next);
+        await handler(req, res);
     } catch (error) {
         console.error(error);
         res.status(500).json({ message: 'Unable to complete the treatment request' });
@@ -52,19 +52,17 @@ const saveTreatment = async (req, res) => {
     res.status(id ? 200 : 201).json(treatment);
 };
 
-router.use(authorize('pharmacy-bills:treatment-view', (_req, _res, next) => next()));
-
-router.get('/', async (req, res) => {
+router.get('/', handleRequest(async (_req, res) => {
     res.json(await Treatment.find().sort({ createdAt: -1 }));
-});
-router.post('/', authorize('pharmacy-bills:treatment-add', saveTreatment));
-router.put('/:id', authorize('pharmacy-bills:edit', saveTreatment));
-router.delete('/:id', authorize('pharmacy-bills:delete', async (req, res) => {
+}));
+router.post('/', handleRequest(saveTreatment));
+router.put('/:id', handleRequest(saveTreatment, 'pharmacy-bills:edit'));
+router.delete('/:id', handleRequest(async (req, res) => {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id) || !(await Treatment.findByIdAndDelete(id))) {
         return res.status(404).json({ message: 'Treatment not found' });
     }
     res.sendStatus(204);
-}));
+}, 'pharmacy-bills:delete'));
 
 module.exports = router;

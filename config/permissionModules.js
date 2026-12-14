@@ -17,6 +17,9 @@ const groupPointActions = (noun) => [
 ];
 const PERMISSION_MODULES = [
     {
+        key: 'dashboard-ideas', label: 'Home Ideas', defaults: { admin: true, team: true }
+    },
+    {
         key: 'admin-management', label: 'Admin Management', defaults: { admin: false, team: false },
         actions: [
             { key: 'create', label: 'Add Admin', defaults: { admin: false, team: false } },
@@ -157,10 +160,13 @@ const PERMISSION_MODULES = [
             { key: 'section-targetSales', label: 'Target & Sales', defaults: { admin: true, team: true } },
             { key: 'section-callingLeads', label: 'Calling & Leads', defaults: { admin: true, team: true } },
             { key: 'calling-followup', label: 'Follow-up Call', defaults: { admin: true, team: true } },
+            { key: 'calling-gp-followup', label: 'GP Follow-up Call', defaults: { admin: false, team: false } },
             { key: 'calling-s-series', label: 'S Series Call', defaults: { admin: true, team: true } },
             { key: 'calling-google-review', label: 'Google Review', defaults: { admin: true, team: true } },
             { key: 'section-patientDetails', label: 'Patient Details', defaults: { admin: true, team: true } },
             { key: 'section-taskManagement', label: 'Task Management', defaults: { admin: true, team: true } },
+            { key: 'task-progress-own', label: 'My Tasks (Completed / Total)', defaults: { admin: false, team: false } },
+            { key: 'task-progress-staff', label: 'All Staff Tasks (Completed / Total)', defaults: { admin: false, team: false } },
             { key: 'section-compliance', label: 'Clinic & Staff Compliance', defaults: { admin: true, team: true } },
             { key: 'section-followupPending', label: 'Follow-up & Pending Work', defaults: { admin: true, team: true } },
             { key: 'point-pcCamera', label: 'PC / Camera', defaults: { admin: true, team: true } },
@@ -238,9 +244,7 @@ const PERMISSION_MODULES = [
             { key: 'medicine-add', label: 'Add Medicine', defaults: { admin: true, team: true } },
             { key: 'medicine-edit', label: 'Edit Medicine', defaults: { admin: true, team: true } },
             { key: 'medicine-delete', label: 'Delete Medicine', defaults: { admin: true, team: true } },
-            { key: 'medicine-price', label: 'View Medicine Price', defaults: { admin: true, team: false } },
-            { key: 'treatment-view', label: 'View Treatment', defaults: { admin: true, team: true } },
-            { key: 'treatment-add', label: 'Add Treatment', defaults: { admin: true, team: true } }
+            { key: 'medicine-price', label: 'View Medicine Price', defaults: { admin: true, team: false } }
         ]
     },
     {
