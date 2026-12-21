@@ -7,18 +7,31 @@ const { hasPermission } = require('../utils/permissions');
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai', error: 'Aapko ye karne ki permission nahi hai' });
 
-const oauth2Client = new google.auth.OAuth2(
+const createOAuthClient = () => new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   process.env.GOOGLE_REDIRECT_URI
 );
+
+const personalCalendar = tokens => {
+  const auth = createOAuthClient();
+  auth.setCredentials(tokens);
+  return google.calendar({ version: 'v3', auth });
+};
+
+const meetingFilter = {
+    $or: [
+        { type: 'Meeting', summary: { $not: /^\[(Task|Event)\]/i } },
+        { type: { $exists: false }, summary: /^\[Meeting\]/i }
+    ]
+};
 
 const SCOPES = ['https://www.googleapis.com/auth/calendar.events'];
 
 exports.getAuthUrl = async (req, res) => {
   try {
     if (!(await hasPermission(req.user, 'schedule-management:google-sync'))) return denied(res);
-    const url = oauth2Client.generateAuthUrl({
+    const url = createOAuthClient().generateAuthUrl({
       access_type: 'offline',
       scope: SCOPES,
       prompt: 'consent', // Force consent screen to always get a refresh token
@@ -34,7 +47,7 @@ exports.oauthCallback = async (req, res) => {
   const { code, state: userId } = req.query;
   const frontendBase = process.env.FRONTEND_URL || (process.env.NODE_ENV === 'production' ? 'https://satguruclinic-frontend.vercel.app' : 'http://localhost:5173');
   try {
-    const { tokens } = await oauth2Client.getToken(code);
+    const { tokens } = await createOAuthClient().getToken(code);
     await User.findByIdAndUpdate(userId, { googleCalendarTokens: tokens });
     res.redirect(`${frontendBase}/superadmin/schedule-management?sync=success`);
   } catch (error) {
@@ -45,6 +58,7 @@ exports.oauthCallback = async (req, res) => {
 
 exports.checkSyncStatus = async (req, res) => {
     try {
+        if (!(await hasPermission(req.user, 'schedule-management:google-sync'))) return denied(res);
         const user = await User.findById(req.user.userId);
         if (user && user.googleCalendarTokens) {
             return res.json({ isSynced: true });
@@ -58,26 +72,34 @@ exports.checkSyncStatus = async (req, res) => {
 
 exports.getEvents = async (req, res) => {
     try {
-        const user = await User.findById(req.user.userId);
-        const dbEvents = await CalendarEvent.find({ user: req.user.userId }).sort({ startDateTime: 1 });
-        
-        let formattedDbEvents = dbEvents.map(e => ({
+        const canManageSchedule = await hasPermission(req.user, 'schedule-management');
+        const ownerId = req.user.userId;
+        const filter = canManageSchedule ? { $or: [{ user: ownerId }, meetingFilter] } : meetingFilter;
+        const [dbEvents, user] = await Promise.all([
+            CalendarEvent.find(filter).sort({ startDateTime: 1 }).lean(),
+            canManageSchedule ? User.findById(ownerId).select('googleCalendarTokens').lean() : null,
+        ]);
+        const managedMeeting = event => event.type === 'Meeting'
+            ? !/^\[(Task|Event)\]/i.test(event.summary)
+            : !event.type && /^\[Meeting\]/i.test(event.summary);
+        const formatDbEvent = e => ({
             id: e._id.toString(),
-            summary: e.summary,
+            summary: managedMeeting(e) && !/^\[Meeting\]/i.test(e.summary) ? '[Meeting] ' + e.summary : e.summary,
             description: e.description || '',
             start: { dateTime: e.startDateTime ? e.startDateTime.toISOString() : null },
-            end: { dateTime: e.endDateTime ? e.endDateTime.toISOString() : null }
-        }));
+            end: { dateTime: e.endDateTime ? e.endDateTime.toISOString() : null },
+            sharedMeeting: managedMeeting(e),
+            canManage: canManageSchedule && String(e.user) === ownerId,
+        });
+        const formattedDbEvents = dbEvents.map(formatDbEvent);
+        res.setHeader('Cache-Control', 'no-store');
 
         if (!user || !user.googleCalendarTokens) {
-            // Google Calendar not synced - return DB events directly
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             return res.json(formattedDbEvents);
         }
         
         try {
-            oauth2Client.setCredentials(user.googleCalendarTokens);
-            const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+            const calendar = personalCalendar(user.googleCalendarTokens);
             
             const pastDate = new Date();
             pastDate.setMonth(pastDate.getMonth() - 6); // Fetch from 6 months ago
@@ -91,18 +113,16 @@ exports.getEvents = async (req, res) => {
             
             const googleEvents = response.data.items || [];
             
-            // Merge events: avoid duplicating if googleEventId matches
-            const googleIds = new Set(googleEvents.map(g => g.id));
-            const uniqueDbEvents = formattedDbEvents.filter(d => {
-                const matchedInDb = dbEvents.find(e => e._id.toString() === d.id);
-                return !matchedInDb || !matchedInDb.googleEventId || !googleIds.has(matchedInDb.googleEventId);
-            });
-
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            return res.json([...googleEvents, ...uniqueDbEvents]);
+            const linked = new Map(dbEvents.filter(event => String(event.user) === ownerId && event.googleEventId)
+                .map(event => [event.googleEventId, event]));
+            const canonicalMeetings = new Set(dbEvents.filter(event => managedMeeting(event) && String(event.user) === ownerId)
+                .map(event => event.googleEventId));
+            const externalEvents = googleEvents.filter(event => !canonicalMeetings.has(event.id))
+                .map(event => ({ ...event, id: linked.get(event.id)?._id.toString() || event.id, canManage: true }));
+            const externalIds = new Set(externalEvents.map(event => event.id));
+            return res.json([...externalEvents, ...formattedDbEvents.filter(event => !externalIds.has(event.id))]);
         } catch (gErr) {
             console.error('Google Calendar list error, falling back to DB events:', gErr.message);
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             return res.json(formattedDbEvents);
         }
     } catch (error) {
@@ -145,8 +165,7 @@ exports.createEvent = async (req, res) => {
         // 3. If Google Calendar is synced, push to Google Calendar
         if (user && user.googleCalendarTokens) {
             try {
-                oauth2Client.setCredentials(user.googleCalendarTokens);
-                const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+                const calendar = personalCalendar(user.googleCalendarTokens);
                 
                 const event = {
                     summary,
@@ -209,11 +228,15 @@ exports.updateEvent = async (req, res) => {
             }
         }
 
+        if (!calEvent && (!user?.googleCalendarTokens ||
+            (mongoose.Types.ObjectId.isValid(req.params.eventId) && await CalendarEvent.exists({ _id: req.params.eventId })))) {
+            return res.status(404).json({ error: 'Schedule item not found.' });
+        }
+
         // If Google Calendar synced, update in Google Calendar
         if (user && user.googleCalendarTokens) {
             try {
-                oauth2Client.setCredentials(user.googleCalendarTokens);
-                const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+                const calendar = personalCalendar(user.googleCalendarTokens);
                 
                 const event = {
                     summary,
@@ -247,11 +270,14 @@ exports.deleteEvent = async (req, res) => {
         if (mongoose.Types.ObjectId.isValid(req.params.eventId)) {
             calEvent = await CalendarEvent.findOneAndDelete({ _id: req.params.eventId, user: req.user.userId });
         }
+        if (!calEvent && (!user?.googleCalendarTokens ||
+            (mongoose.Types.ObjectId.isValid(req.params.eventId) && await CalendarEvent.exists({ _id: req.params.eventId })))) {
+            return res.status(404).json({ error: 'Schedule item not found.' });
+        }
 
         if (user && user.googleCalendarTokens) {
             try {
-                oauth2Client.setCredentials(user.googleCalendarTokens);
-                const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+                const calendar = personalCalendar(user.googleCalendarTokens);
                 const gEventId = calEvent?.googleEventId || req.params.eventId;
                 await calendar.events.delete({
                     calendarId: 'primary',

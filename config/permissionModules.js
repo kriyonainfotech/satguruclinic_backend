@@ -185,6 +185,13 @@ const PERMISSION_MODULES = [
         ]
     },
     {
+        key: 'routine-checklist', label: 'Routine Checklist', defaults: { admin: true, team: true },
+        actions: [
+            { key: 'view-reports', label: 'View Team Checklists by Hierarchy', defaults: { admin: true, team: true } },
+            { key: 'view-supervisors', label: 'View Own Admin / Senior Checklist', defaults: { admin: false, team: false } }
+        ]
+    },
+    {
         key: 'my-checklists', label: 'My Checklists', defaults: { admin: false, team: true },
     },
     {
