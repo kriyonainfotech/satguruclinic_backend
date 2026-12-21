@@ -76,12 +76,57 @@ exports.updatePermissions = async (req, res) => {
             if (typeof modules[p.key] === 'boolean') clean[p.key] = modules[p.key];
         });
 
+        // Current role default values (DB override -> hardcoded default)
+        const prevRoleDoc = await RolePermission.findOne({ role, category: '', userId: null });
+        const getRoleDefaultVal = (p) => {
+            if (prevRoleDoc && prevRoleDoc.modules.has(p.key)) return prevRoleDoc.modules.get(p.key);
+            return !!(p.defaults && p.defaults[role]);
+        };
+
+        // User override: sirf role default se alag keys hi save karo, taaki future All Team / All Admins changes baaki keys pe apply hon
+        if (userId) {
+            const diff = {};
+            PERMISSION_KEYS.forEach(p => {
+                if (typeof clean[p.key] === 'boolean' && clean[p.key] !== getRoleDefaultVal(p)) {
+                    diff[p.key] = clean[p.key];
+                }
+            });
+            if (Object.keys(diff).length === 0) {
+                await RolePermission.deleteOne({ role, category: '', userId });
+                return res.status(200).json({ role, userId: String(userId), modules: {}, deleted: true });
+            }
+            const doc = await RolePermission.findOneAndUpdate(
+                { role, category: '', userId },
+                { $set: { modules: diff } },
+                { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
+            );
+            return res.status(200).json({ role: doc.role, userId: String(doc.userId), modules: Object.fromEntries(doc.modules) });
+        }
+
+        // Role default (All Team / All Admins): jo keys badli hain unhe custom user overrides se hata do,
+        // taaki wo saare members (including custom overrides) pe turant apply ho jayein
+        const changedUnset = {};
+        PERMISSION_KEYS.forEach(p => {
+            if (typeof clean[p.key] === 'boolean' && clean[p.key] !== getRoleDefaultVal(p)) {
+                changedUnset[`modules.${p.key}`] = '';
+            }
+        });
+
         const doc = await RolePermission.findOneAndUpdate(
-            { role, category: '', userId },
+            { role, category: '', userId: null },
             { $set: { modules: clean } },
             { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
         );
-        res.status(200).json({ role: doc.role, userId: doc.userId ? String(doc.userId) : '', modules: Object.fromEntries(doc.modules) });
+
+        if (Object.keys(changedUnset).length > 0) {
+            await RolePermission.updateMany(
+                { role, category: '', userId: { $ne: null } },
+                { $unset: changedUnset }
+            );
+            await RolePermission.deleteMany({ role, category: '', userId: { $ne: null }, modules: {} });
+        }
+
+        res.status(200).json({ role: doc.role, userId: '', modules: Object.fromEntries(doc.modules) });
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
