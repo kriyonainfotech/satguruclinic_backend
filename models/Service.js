@@ -6,6 +6,12 @@ const serviceSchema = new mongoose.Schema({
         required: true,
         trim: true
     },
+    category: {
+        type: String,
+        enum: ['General', 'Female LHR', 'Male LHR', 'Both LHR'],
+        default: 'General',
+        trim: true
+    },
     price: {
         type: Number,
         required: true,

@@ -3,10 +3,13 @@ const { hasPermission } = require('../utils/permissions');
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
 
+const ALLOWED_CATEGORIES = ['General', 'Female LHR', 'Male LHR', 'Both LHR'];
+const normalizeCategory = (value) => (ALLOWED_CATEGORIES.includes(value) ? value : 'General');
+
 exports.createService = async (req, res) => {
     try {
         if (!(await hasPermission(req.user, 'services:service-add'))) return denied(res);
-        const { name, price, discountPercent = 0, finalPrice, description } = req.body;
+        const { name, category, price, discountPercent = 0, finalPrice, description } = req.body;
         const numPrice = Number(price) || 0;
         const disc = Math.max(0, Math.min(100, Number(discountPercent) || 0));
         const finalP = (finalPrice !== undefined && finalPrice !== null && finalPrice !== '')
@@ -15,6 +18,7 @@ exports.createService = async (req, res) => {
 
         const newService = new Service({
             name,
+            category: normalizeCategory(category),
             price: numPrice,
             discountPercent: disc,
             finalPrice: finalP,
@@ -32,6 +36,7 @@ exports.getServices = async (req, res) => {
         const services = await Service.find().sort({ createdAt: -1 });
         const mapped = services.map(s => {
             const doc = s.toObject();
+            doc.category = normalizeCategory(doc.category);
             if (doc.discountPercent === undefined) doc.discountPercent = 0;
             if (doc.finalPrice === undefined) {
                 doc.finalPrice = doc.discountPercent > 0
@@ -50,9 +55,12 @@ exports.updateService = async (req, res) => {
     try {
         if (!(await hasPermission(req.user, 'services:service-edit'))) return denied(res);
         const { id } = req.params;
-        const { name, price, discountPercent, finalPrice, description } = req.body;
+        const { price, discountPercent, finalPrice, category } = req.body;
         
         let updateData = { ...req.body };
+        if (category !== undefined) {
+            updateData.category = normalizeCategory(category);
+        }
         if (price !== undefined || discountPercent !== undefined || finalPrice !== undefined) {
             const current = await Service.findById(id);
             const numPrice = price !== undefined ? Number(price) : (current ? current.price : 0);
@@ -92,6 +100,21 @@ exports.deleteService = async (req, res) => {
     try {
         if (!(await hasPermission(req.user, 'services:service-delete'))) return denied(res);
         const { id } = req.params;
+        const fromCategory = req.query.category;
+
+        if (fromCategory === 'Female LHR' || fromCategory === 'Male LHR') {
+            const service = await Service.findById(id);
+            if (!service) {
+                return res.status(404).json({ message: 'Service not found' });
+            }
+            const currentCat = normalizeCategory(service.category);
+            if (currentCat === 'Both LHR' || currentCat === 'General') {
+                service.category = fromCategory === 'Female LHR' ? 'Male LHR' : 'Female LHR';
+                await service.save();
+                return res.json({ removedFrom: fromCategory, service });
+            }
+        }
+
         const deletedService = await Service.findByIdAndDelete(id);
         if (!deletedService) {
             return res.status(404).json({ message: 'Service not found' });

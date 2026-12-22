@@ -1,4 +1,5 @@
 const Medicine = require('../models/Medicine');
+const Treatment = require('../models/Treatment');
 const { hasPermission } = require('../utils/permissions');
 
 const denied = (res) => res.status(403).json({ message: 'Aapko ye karne ki permission nahi hai' });
@@ -59,6 +60,13 @@ exports.updateMedicine = async (req, res) => {
         );
         if (!updatedMedicine) {
             return res.status(404).json({ message: 'Medicine not found' });
+        }
+        if (typeof req.body?.name === 'string') {
+            await Treatment.updateMany(
+                { 'medicines.medicine': updatedMedicine._id },
+                { $set: { 'medicines.$[elem].name': updatedMedicine.name } },
+                { arrayFilters: [{ 'elem.medicine': updatedMedicine._id }] }
+            );
         }
         res.json(updatedMedicine);
     } catch (error) {
