@@ -22,6 +22,14 @@ const leadReminderSchema = new mongoose.Schema({
   nextFollowUpDate: {
     type: Date,
   },
+  status: {
+    type: String,
+    enum: ['New', 'In Followup', 'Interested', 'Cold', 'Lost', 'Won', 'Low', 'Medium', 'High', ''],
+    default: '',
+  },
+  callNumber: {
+    type: Number,
+  },
   remarks: {
     type: String,
   },
