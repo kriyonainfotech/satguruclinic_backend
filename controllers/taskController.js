@@ -239,9 +239,10 @@ exports.getTasks = async (req, res) => {
             query.priority = priority;
         }
 
-        // Filter by search keyword
+        // Filter by search keyword (escape regex special chars to avoid 500 errors)
         if (search && search.trim()) {
-            const regex = new RegExp(search.trim(), 'i');
+            const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const regex = new RegExp(escaped, 'i');
             query.$or = [
                 { title: regex },
                 { description: regex },
@@ -401,6 +402,8 @@ exports.updateTask = async (req, res) => {
             for (const d of datesToCreate) {
                 const newTask = new Task({
                     ...commonFields,
+                    checklistTemplate: task.checklistTemplate || undefined,
+                    checklistItems: (task.checklistItems || []).map(item => ({ text: item.text, isCompleted: false })),
                     assignedBy: currentUserId,
                     dueDate: new Date(d),
                     status: 'Pending',
